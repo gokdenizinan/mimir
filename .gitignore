@@ -7,3 +7,5 @@ data/
 .DS_Store
 *.db
 *.sqlite*
+# server-specific, copied from docker-compose.example.yml
+docker-compose.yml

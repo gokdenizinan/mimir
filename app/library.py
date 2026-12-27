@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -9,10 +10,12 @@ from pathlib import Path
 
 from .db import BOOKS_DIR, utcnow_epoch, utcnow_iso
 from .epub_tools import (
+    cover_color,
     filename_md5,
     koreader_partial_md5,
     normalize_match_text,
     parse_epub,
+    parse_toc,
     run_kepubify,
     translate_kobo_to_kosync,
     translate_kosync_to_kobo,
@@ -288,6 +291,26 @@ def update_progress_from_kosync(
     return dict(conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone())
 
 
+def _is_repeated_kobo_position(
+    existing: sqlite3.Row | None,
+    put_location: str,
+    kobo_status: str | None,
+    progress_percent: float | None,
+) -> bool:
+    """
+    Nickel re-sends its own bookmark on every sync *before* asking for newer positions, even when
+    nobody turned a page on the Kobo. If another device moved the book since the Kobo's last report,
+    that repeat is old news and must not overwrite the newer position.
+    """
+    if existing is None or existing["last_source"] == "kobo":
+        return False
+    if kobo_status == "Finished" and existing["kobo_put_status"] != "Finished":
+        return False  # marked as finished on the Kobo: a real change even though the bookmark did not move
+    if not put_location:
+        return not progress_percent and float(existing["percentage"] or 0.0) > 0.0
+    return put_location == existing["kobo_put_location"]
+
+
 def update_progress_from_kobo(
     conn: sqlite3.Connection,
     book_id: int,
@@ -300,6 +323,20 @@ def update_progress_from_kobo(
     spent_minutes: int | None = None,
     remaining_minutes: int | None = None,
 ) -> dict:
+    existing = conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone()
+    put_location = f"{loc_source or ''}#{loc_value}" if loc_value else ""
+    if _is_repeated_kobo_position(existing, put_location, kobo_status, progress_percent):
+        conn.execute(
+            """
+            UPDATE reading_states SET
+                spent_minutes = COALESCE(?, spent_minutes),
+                remaining_minutes = COALESCE(?, remaining_minutes)
+            WHERE book_id = ?
+            """,
+            (spent_minutes, remaining_minutes, book_id),
+        )
+        return dict(conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone())
+
     spine_rows = get_spine_rows(conn, book_id)
     epub_path, kepub_path = _book_paths(conn, book_id)
     spine_idx, chap_prog, overall_pct, kosync_xpath = translate_kobo_to_kosync(
@@ -311,7 +348,6 @@ def update_progress_from_kobo(
         epub_path=epub_path,
         kepub_path=kepub_path,
     )
-    existing = conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone()
     status = kobo_status or ("Finished" if overall_pct >= 0.99 else ("Reading" if overall_pct > 0.0 else "ReadyToRead"))
     times = int(existing["times_started"]) if existing else 0
     if status == "Reading" and times == 0:
@@ -328,8 +364,9 @@ def update_progress_from_kobo(
             kosync_progress, kosync_device, kosync_device_id,
             kobo_location_source, kobo_location_value, kobo_location_type,
             kobo_status, times_started, spent_minutes, remaining_minutes,
+            kobo_put_location, kobo_put_status,
             last_source, updated_at, updated_epoch
-        ) VALUES (?, ?, ?, ?, ?, 'Kobo', 'kobo-nickel', ?, ?, ?, ?, ?, ?, ?, 'kobo', ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, 'Kobo', 'kobo-nickel', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'kobo', ?, ?)
         ON CONFLICT(book_id) DO UPDATE SET
             percentage = excluded.percentage,
             spine_index = excluded.spine_index,
@@ -344,6 +381,8 @@ def update_progress_from_kobo(
             times_started = excluded.times_started,
             spent_minutes = excluded.spent_minutes,
             remaining_minutes = excluded.remaining_minutes,
+            kobo_put_location = excluded.kobo_put_location,
+            kobo_put_status = excluded.kobo_put_status,
             last_source = 'kobo',
             updated_at = excluded.updated_at,
             updated_epoch = excluded.updated_epoch
@@ -361,6 +400,8 @@ def update_progress_from_kobo(
             times,
             spent,
             rem,
+            put_location,
+            status,
             now,
             now_ep,
         ),
@@ -395,6 +436,87 @@ def update_progress_from_web(conn: sqlite3.Connection, book_id: int, percent_0_1
     return dict(conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone())
 
 
+def update_progress_from_reader(
+    conn: sqlite3.Connection,
+    book_id: int,
+    spine_index: int,
+    span: str | None,
+    chapter_progress: float,
+    finished: bool,
+    client_id: str,
+) -> dict:
+    """Store a position from the web reader, which shows the KEPUB and so reports koboSpans like a Kobo does."""
+    spine_rows = get_spine_rows(conn, book_id)
+    href = next(str(r["href"]) for r in spine_rows if int(r["spine_index"]) == spine_index)
+    epub_path, kepub_path = _book_paths(conn, book_id)
+    spine_idx, chap_prog, pct, xpath = translate_kobo_to_kosync(
+        spine_rows, href, span, None, chapter_progress * 100.0, epub_path=epub_path, kepub_path=kepub_path
+    )
+    if finished:
+        pct = 1.0
+    status = "Finished" if pct >= 0.99 else ("Reading" if pct > 0.0 else "ReadyToRead")
+    conn.execute(
+        """
+        UPDATE reading_states SET
+            percentage = ?, spine_index = ?, chapter_progress = ?,
+            kosync_progress = ?, kosync_device = 'Web', kosync_device_id = ?,
+            kobo_location_source = ?, kobo_location_value = ?, kobo_location_type = 'KoboSpan',
+            kobo_status = ?, times_started = MAX(times_started, ?),
+            last_source = 'web', updated_at = ?, updated_epoch = ?
+        WHERE book_id = ?
+        """,
+        (
+            pct,
+            spine_idx,
+            chap_prog,
+            xpath,
+            client_id,
+            href,
+            span or "",
+            status,
+            1 if pct > 0.0 else 0,
+            utcnow_iso(),
+            utcnow_epoch(),
+            book_id,
+        ),
+    )
+    return get_reader_position(conn, book_id)
+
+
+def get_reader_position(conn: sqlite3.Connection, book_id: int) -> dict:
+    """Where to open the book in the web reader, whichever device moved it last."""
+    rs = conn.execute("SELECT * FROM reading_states WHERE book_id = ?", (book_id,)).fetchone()
+    spine_rows = get_spine_rows(conn, book_id)
+    spine_index = min(max(int(rs["spine_index"]), 1), max(len(spine_rows), 1))
+    source = str(rs["kobo_location_source"]).split("#", 1)[0].lstrip("/")
+    href = str(spine_rows[spine_index - 1]["href"]).lstrip("/") if spine_rows else ""
+    # The stored span only counts inside the chapter it was taken from
+    same_chapter = bool(source) and (href == source or href.endswith("/" + source) or source.endswith("/" + href))
+    # Identifies the position itself: a device repeating the same place does not change it
+    place = f"{spine_index}|{source}|{rs['kobo_location_value']}|{float(rs['percentage']):.6f}"
+    return {
+        "spine_index": spine_index,
+        "span": rs["kobo_location_value"] if same_chapter and rs["kobo_location_value"] else None,
+        "chapter_progress": float(rs["chapter_progress"] or 0.0),
+        "percentage": float(rs["percentage"] or 0.0),
+        "source": rs["last_source"] if float(rs["percentage"] or 0.0) > 0.0 else "",
+        "client_id": rs["kosync_device_id"],
+        "updated_at": rs["updated_at"],
+        "rev": hashlib.sha256(place.encode("utf-8")).hexdigest()[:16],
+    }
+
+
+def _chapter_label(toc: list[dict], spine_hrefs: list[str], spine_index: int) -> str:
+    """Name of the chapter a position is in, or "" if the table of contents cannot tell."""
+    order = {href: i for i, href in enumerate(spine_hrefs, start=1)}
+    entries = [(order[t["href"]], t["label"]) for t in toc if t["href"] in order]
+    here = [label for i, label in entries if i == spine_index]
+    if len(here) > 1:
+        return ""  # several chapters share this file
+    before = [label for i, label in entries if i < spine_index]
+    return (here or before[-1:] or [""])[0]
+
+
 def get_book_dict(conn: sqlite3.Connection, book_id: int) -> dict:
     row = conn.execute(
         """
@@ -421,6 +543,16 @@ def get_book_dict(conn: sqlite3.Connection, book_id: int) -> dict:
     d["has_epub"] = bool(d.get("epub_path") and Path(d["epub_path"]).exists())
     d["has_kepub"] = bool(d.get("kepub_path") and Path(d["kepub_path"]).exists())
     d["percent_display"] = round(float(d.get("percentage") or 0.0) * 100.0, 1)
+    spine_rows = conn.execute(
+        "SELECT href, cum_end_pct FROM spine_items WHERE book_id = ? ORDER BY spine_index ASC", (book_id,)
+    ).fetchall()
+    d["chapter_ends"] = [round(float(r["cum_end_pct"]), 4) for r in spine_rows]
+    d["chapter_label"] = (
+        _chapter_label(parse_toc(Path(d["kepub_path"])), [r["href"] for r in spine_rows], int(d["spine_index"] or 1))
+        if d["has_kepub"]
+        else ""
+    )
+    d["color"] = cover_color(Path(d["cover_path"])) if d["has_cover"] else None
     # Do not expose internal filesystem paths to frontend
     d.pop("epub_path", None)
     d.pop("kepub_path", None)

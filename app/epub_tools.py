@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import colorsys
+import functools
 import hashlib
 import html
+import html.entities
 import io
 import json
 import posixpath
@@ -13,6 +16,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 from PIL import Image
 
@@ -168,8 +172,6 @@ def _find_opf_path(zf: zipfile.ZipFile) -> str | None:
 
 def _resolve_zip_path(base_dir: str, href: str) -> str:
     href_clean = href.split("#", 1)[0].split("?", 1)[0]
-    from urllib.parse import unquote
-
     href_clean = unquote(href_clean)
     if not base_dir:
         return posixpath.normpath(href_clean).lstrip("/")
@@ -323,13 +325,22 @@ def _local_tag(tag: str) -> str:
     return tag.rsplit("}", 1)[-1].lower() if isinstance(tag, str) else ""
 
 
+def _replace_named_entities(markup: str) -> str:
+    """Turn HTML-only entities (&nbsp;, &mdash;...) into characters: XML parsers reject them."""
+
+    def _char(m: re.Match) -> str:
+        char = html.entities.html5.get(m.group(1) + ";")
+        return html.escape(char, quote=False) if char else m.group(0)
+
+    return re.sub(r"&(?!(?:amp|lt|gt|quot|apos);)([A-Za-z][A-Za-z0-9]*);", _char, markup)
+
+
 def _parse_xhtml_body(xhtml: str) -> ET.Element | None:
     if not xhtml:
         return None
     cleaned = xhtml.lstrip("\ufeff").strip()
     cleaned = re.sub(r"<!DOCTYPE[^>]*>", "", cleaned, flags=re.I)
-    # Strip named HTML entities XML doesn't know (e.g., &nbsp;)
-    cleaned = re.sub(r"&nbsp;", "&#160;", cleaned, flags=re.I)
+    cleaned = _replace_named_entities(cleaned)
     try:
         root = ET.fromstring(cleaned)
     except Exception:
@@ -740,3 +751,179 @@ def translate_kosync_to_kobo(
             loc_val = f"kobo.{pm.group(1)}.1"
 
     return s_idx, chap_prog, href, loc_val, "KoboSpan"
+
+
+@functools.lru_cache(maxsize=512)
+def cover_color(cover_path: Path) -> str | None:
+    """The colour a cover is remembered by: its most common hue, ignoring white, grey and black areas."""
+    try:
+        with Image.open(cover_path) as img:
+            pixels = list(img.convert("RGB").resize((48, 72)).getdata())
+    except OSError:
+        return None
+    hues: dict[int, list[tuple[int, int, int]]] = {}
+    for rgb in pixels:
+        hue, saturation, value = colorsys.rgb_to_hsv(*(c / 255 for c in rgb))
+        if saturation >= 0.3 and value >= 0.2:
+            hues.setdefault(int(hue * 24) % 24, []).append(rgb)
+    if not hues:
+        return None
+    group = max(hues.values(), key=len)
+    if len(group) < len(pixels) * 0.02:
+        return None
+    return "#" + "".join(f"{round(sum(channel) / len(group)):02x}" for channel in zip(*group))
+
+
+# --- Web reader: table of contents and browser-ready chapter files ---
+@functools.lru_cache(maxsize=512)  # a book's files never change after upload
+def parse_toc(epub_path: Path) -> list[dict]:
+    """Flat table of contents [{label, href, fragment, depth}] from the EPUB3 nav document or the NCX."""
+    try:
+        with zipfile.ZipFile(epub_path, "r") as zf:
+            names = set(zf.namelist())
+            opf_path = _find_opf_path(zf)
+            if not opf_path or opf_path not in names:
+                return []
+            opf_dir = posixpath.dirname(opf_path)
+            nav_href = ncx_href = None
+            for el in ET.fromstring(zf.read(opf_path)).iter():
+                if _local_tag(el.tag) != "item" or not el.attrib.get("href"):
+                    continue
+                if "nav" in el.attrib.get("properties", "").split():
+                    nav_href = _resolve_zip_path(opf_dir, el.attrib["href"])
+                elif el.attrib.get("media-type") == "application/x-dtbncx+xml":
+                    ncx_href = _resolve_zip_path(opf_dir, el.attrib["href"])
+            for href, collect in ((nav_href, _toc_from_nav), (ncx_href, _toc_from_ncx)):
+                if href and href in names:
+                    try:
+                        entries = collect(_parse_markup(zf.read(href)), posixpath.dirname(href))
+                    except ET.ParseError:
+                        continue
+                    if entries:
+                        return entries
+    except (OSError, zipfile.BadZipFile, ET.ParseError):
+        pass
+    return []
+
+
+def _toc_entry(label: str, target: str, base_dir: str, depth: int) -> dict | None:
+    label = re.sub(r"\s+", " ", label).strip()
+    if not label or not target:
+        return None
+    path, _, fragment = target.partition("#")
+    return {
+        "label": label,
+        "href": _resolve_zip_path(base_dir, path) if path else "",
+        "fragment": unquote(fragment),
+        "depth": depth,
+    }
+
+
+def _toc_from_nav(root: ET.Element, base_dir: str) -> list[dict]:
+    navs = [el for el in root.iter() if _local_tag(el.tag) == "nav"]
+    epub_type = "{http://www.idpf.org/2007/ops}type"
+    nav = next((n for n in navs if "toc" in n.attrib.get(epub_type, "").split()), navs[0] if navs else None)
+    entries: list[dict] = []
+
+    def walk(el: ET.Element, depth: int) -> None:
+        for child in el:
+            tag = _local_tag(child.tag)
+            if tag == "li":
+                link = next((c for c in child.iter() if _local_tag(c.tag) == "a"), None)
+                own = next((c for c in child if _local_tag(c.tag) in ("a", "span")), None)
+                if own is not None and link is not None:
+                    entry = _toc_entry("".join(own.itertext()), link.attrib.get("href", ""), base_dir, depth)
+                    if entry:
+                        entries.append(entry)
+                for sub in child:
+                    if _local_tag(sub.tag) == "ol":
+                        walk(sub, depth + 1)
+            elif tag == "ol":
+                walk(child, depth)
+
+    if nav is not None:
+        walk(nav, 0)
+    return entries
+
+
+def _toc_from_ncx(root: ET.Element, base_dir: str) -> list[dict]:
+    entries: list[dict] = []
+
+    def walk(el: ET.Element, depth: int) -> None:
+        for point in el:
+            if _local_tag(point.tag) == "navmap":
+                walk(point, depth)
+            elif _local_tag(point.tag) == "navpoint":
+                label = next((c for c in point if _local_tag(c.tag) == "navlabel"), None)
+                content = next((c for c in point if _local_tag(c.tag) == "content"), None)
+                if label is not None and content is not None:
+                    entry = _toc_entry("".join(label.itertext()), content.attrib.get("src", ""), base_dir, depth)
+                    if entry:
+                        entries.append(entry)
+                walk(point, depth + 1)
+
+    walk(root, 0)
+    return entries
+
+
+def _decode_markup(raw: bytes) -> str:
+    if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return raw.decode("utf-16", errors="replace")
+    declared = re.match(rb"""(?:\xef\xbb\xbf)?\s*<\?xml[^>]*encoding=["']([A-Za-z0-9._-]+)["']""", raw)
+    for encoding in (declared.group(1).decode("ascii") if declared else "utf-8", "utf-8"):
+        try:
+            return raw.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def _clean_markup(raw: bytes) -> str:
+    """Drop the BOM, XML declaration and doctype, and use only entities every XML parser knows."""
+    text = _decode_markup(raw).lstrip("\ufeff").strip()
+    text = re.sub(r"^<\?xml[^>]*\?>", "", text)
+    text = re.sub(r"<!DOCTYPE[^>\[]*(?:\[[^\]]*\])?[^>]*>", "", text, count=1, flags=re.I)
+    return _replace_named_entities(text).strip()
+
+
+def _parse_markup(raw: bytes) -> ET.Element:
+    return ET.fromstring(_clean_markup(raw))
+
+
+def _absolute_sizes_to_rem(css: str) -> str:
+    """px/pt font sizes ignore the reader's text size setting; express them relative to the root size instead."""
+
+    def _rem(m: re.Match) -> str:
+        return f"{m.group(1)}{float(m.group(2)) / (12 if m.group(3).lower() == 'pt' else 16):.4g}rem"
+
+    return re.sub(r"((?:font-size|line-height)\s*:\s*)(\d*\.?\d+)(px|pt)", _rem, css, flags=re.I)
+
+
+def browser_css(raw: bytes) -> bytes:
+    return _absolute_sizes_to_rem(_decode_markup(raw)).encode("utf-8")
+
+
+def browser_xhtml(raw: bytes) -> tuple[bytes, str]:
+    """
+    Return (markup, media type) of a chapter for a browser. Browsers show an error page instead of malformed
+    XHTML, so files that do not parse are served as forgiving HTML.
+    """
+    text = _clean_markup(raw)
+    text = re.sub(
+        r"(<style\b[^>]*>)(.*?)(</style>)",
+        lambda m: m.group(1) + _absolute_sizes_to_rem(m.group(2)) + m.group(3),
+        text,
+        flags=re.I | re.S,
+    )
+    text = re.sub(
+        r"""\sstyle=(["']).*?\1""", lambda m: _absolute_sizes_to_rem(m.group(0)), text, flags=re.I | re.S
+    )
+    try:
+        root = ET.fromstring(text)
+        if root.tag == "{http://www.w3.org/1999/xhtml}html":
+            return text.encode("utf-8"), "application/xhtml+xml"
+    except ET.ParseError:
+        pass
+    # In HTML, <title/> or <a id="x"/> would swallow everything after it
+    text = re.sub(r"<(title|script|style|a|b|i|em|strong|span|div|p)\b([^>]*)/>", r"<\1\2></\1>", text, flags=re.I)
+    return ("<!DOCTYPE html>\n" + text).encode("utf-8"), "text/html"

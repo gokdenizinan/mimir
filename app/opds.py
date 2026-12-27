@@ -42,7 +42,7 @@ def _auth_basic(request: Request) -> dict:
     raise HTTPException(
         status_code=401,
         detail="Unauthorized",
-        headers={"WWW-Authenticate": 'Basic realm="gokdeniz-books OPDS"'},
+        headers={"WWW-Authenticate": 'Basic realm="mimir OPDS"'},
     )
 
 
@@ -132,7 +132,7 @@ def _query_books(q: str = "") -> list[dict]:
 def _opensearch_xml(base: str, prefix: str) -> Response:
     xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
-  <ShortName>gokdeniz-books</ShortName>
+  <ShortName>mimir</ShortName>
   <Description>Kitap Ara</Description>
   <Url type="application/atom+xml;profile=opds-catalog;kind=acquisition" template="{escape(base + prefix)}/search?q={{searchTerms}}"/>
 </OpenSearchDescription>"""
@@ -161,13 +161,13 @@ def _serve_cover(book_id: int) -> FileResponse:
 @router.get("/opds/")
 def opds_root(request: Request):
     _auth_basic(request)
-    return _render_books_feed(_base_url(request), "/opds", "gokdeniz-books", _query_books(), "urn:gokdeniz-books:root")
+    return _render_books_feed(_base_url(request), "/opds", "mimir", _query_books(), "urn:mimir:root")
 
 
 @router.get("/opds/search")
 def opds_search(request: Request, q: str = Query("")):
     _auth_basic(request)
-    return _render_books_feed(_base_url(request), "/opds", f"Arama: {q}", _query_books(q), f"urn:gokdeniz-books:search:{q}")
+    return _render_books_feed(_base_url(request), "/opds", f"Arama: {q}", _query_books(q), f"urn:mimir:search:{q}")
 
 
 @router.get("/opds/search.xml")
@@ -194,7 +194,7 @@ def opds_cover(book_id: int, request: Request):
 def opds_short_root(token: str, request: Request):
     _auth_token(token)
     return _render_books_feed(
-        _base_url(request), f"/o/{token}", "gokdeniz-books", _query_books(), "urn:gokdeniz-books:root"
+        _base_url(request), f"/o/{token}", "mimir", _query_books(), "urn:mimir:root"
     )
 
 
@@ -202,7 +202,7 @@ def opds_short_root(token: str, request: Request):
 def opds_short_search(token: str, request: Request, q: str = Query("")):
     _auth_token(token)
     return _render_books_feed(
-        _base_url(request), f"/o/{token}", f"Arama: {q}", _query_books(q), f"urn:gokdeniz-books:search:{q}"
+        _base_url(request), f"/o/{token}", f"Arama: {q}", _query_books(q), f"urn:mimir:search:{q}"
     )
 
 
@@ -229,7 +229,7 @@ def opds_short_cover(token: str, book_id: int):
 def opds_tok_root(token: str, request: Request):
     _auth_token(token)
     return _render_books_feed(
-        _base_url(request), f"/opds/t/{token}", "gokdeniz-books", _query_books(), "urn:gokdeniz-books:root"
+        _base_url(request), f"/opds/t/{token}", "mimir", _query_books(), "urn:mimir:root"
     )
 
 
@@ -237,7 +237,7 @@ def opds_tok_root(token: str, request: Request):
 def opds_tok_search(token: str, request: Request, q: str = Query("")):
     _auth_token(token)
     return _render_books_feed(
-        _base_url(request), f"/opds/t/{token}", f"Arama: {q}", _query_books(q), f"urn:gokdeniz-books:search:{q}"
+        _base_url(request), f"/opds/t/{token}", f"Arama: {q}", _query_books(q), f"urn:mimir:search:{q}"
     )
 
 

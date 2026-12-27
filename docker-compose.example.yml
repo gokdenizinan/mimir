@@ -1,7 +1,7 @@
 services:
-  gokdeniz-books:
+  mimir:
     build: .
-    container_name: gokdeniz-books
+    container_name: mimir
     restart: unless-stopped
     ports:
       - "8000:8000"

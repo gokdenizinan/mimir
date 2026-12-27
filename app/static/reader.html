@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<meta name="theme-color" content="#fafbf8" />
+<title>mimir.</title>
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+<link rel="stylesheet" href="/static/ui.css" />
+<style>
+  :root { --page: #fafbf8; --surface: #ffffff; }
+  :root[data-paper="sepia"] {
+    --page: #f1e6cf; --surface: #f9f1e0; --ink: #372c1f; --muted: #6f5f48; --line: rgba(55,44,31,.18);
+    --hover: rgba(55,44,31,.08); --track: rgba(55,44,31,.2);
+  }
+  :root[data-paper="dark"] { --page: #141716; --surface: #1f2322; --ink: #cfd3cc; }
+  html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
+  body {
+    position: fixed; inset: 0; height: 100dvh; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+
+  .bar { display: flex; align-items: center; gap: 2px; height: 56px; padding: 0 12px; }
+  .bar > :first-child { margin-right: 46px; }
+  .bar .icon { color: var(--muted); font-family: var(--serif); font-size: 18px; }
+  .bar .icon[aria-expanded="true"] { background: var(--hover); color: var(--ink); }
+  @media (hover: hover) and (pointer: fine) { .bar .icon:hover { color: var(--ink); } }
+  .book-title {
+    flex: 1; min-width: 0; padding: 0 8px; text-align: center; font-family: var(--serif); font-size: 15.5px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .stage { position: relative; min-height: 0; display: flex; justify-content: center; }
+  .stage iframe { border: 0; height: 100%; display: block; background: var(--page); }
+  .stage iframe.loading { visibility: hidden; }
+  .turn { flex: 1; min-width: 0; padding: 0; display: none; place-items: center; color: var(--muted); }
+  .turn svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 140ms var(--ease-out); }
+  .turn:active svg { transform: scale(.9); }
+  @media (hover: hover) and (pointer: fine) { .turn:hover { color: var(--ink); } }
+  @media (min-width: 900px) { .turn { display: grid; } }
+
+  .foot { height: 62px; padding: 6px 24px 0; }  /* fixed: the page must not change size when the labels fill in */
+  .foot .ruler { height: 22px; padding-top: 6px; cursor: pointer; }
+  .labels {
+    display: flex; justify-content: space-between; gap: 16px; margin-top: 7px; font-size: 13px; line-height: 16px;
+    color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .labels span:first-child { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .labels span:last-child { flex-shrink: 0; }
+  @media (max-width: 720px) {
+    .bar { padding: 0 6px; }
+    .foot { padding-inline: 20px; }
+    .foot .ruler { gap: 1.5px; }
+  }
+
+  .panel {
+    position: absolute; top: 0; right: 12px; z-index: 5; width: min(350px, calc(100% - 24px));
+    max-height: calc(100% - 8px); overflow: auto; overscroll-behavior: contain; background: var(--surface);
+    border: 1px solid var(--line); border-radius: 20px; padding: 18px; box-shadow: 0 20px 54px -8px rgba(8,11,10,.3);
+    transform-origin: top right; transition: opacity 160ms ease, transform 160ms var(--ease-out);
+    @starting-style { opacity: 0; transform: scale(.97); }
+  }
+  #tocPanel { padding: 10px; }
+  .toc-item { display: block; width: 100%; text-align: left; padding: 10px 12px; border-radius: 11px; font-size: 15px; line-height: 1.35; }
+  .toc-item[aria-current] { color: var(--book); font-weight: 650; }
+  @media (hover: hover) and (pointer: fine) { .toc-item:hover { background: var(--hover); } }
+  .set-label { margin: 18px 0 8px; font-size: 14px; font-weight: 600; }
+  .set-label:first-child { margin-top: 0; }
+  .choices { display: flex; gap: 2px; padding: 3px; border-radius: 22px; background: var(--hover); }
+  .choices button { flex: 1; height: 40px; padding: 0 6px; border-radius: 20px; font-size: 14.5px; transition: transform 140ms var(--ease-out); }
+  .choices button:active { transform: scale(.97); }
+  .choices button[aria-pressed="true"] { background: var(--surface); box-shadow: 0 1px 3px rgba(0,0,0,.2); font-weight: 650; }
+  .choices [data-font="serif"] { font-family: var(--serif); }
+  .choices [data-size="-1"] { font-size: 14px; }
+  .choices [data-size="1"] { font-size: 20px; }
+
+  .notice {
+    position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6;
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; width: max-content; max-width: calc(100% - 24px);
+    background: var(--ink); color: var(--page); border-radius: 22px; padding: 9px 10px 9px 20px; font-size: 14.5px; line-height: 1.4;
+    box-shadow: 0 14px 40px -6px rgba(8,11,10,.4); transition: opacity 200ms ease, transform 200ms var(--ease-out);
+    @starting-style { opacity: 0; transform: translate(-50%, 10px); }
+  }
+  .notice span { padding: 6px 10px 6px 0; }
+  .notice button { height: 34px; padding: 0 14px; border-radius: 17px; font-weight: 650; background: color-mix(in srgb, currentColor 17%, transparent); }
+</style>
+<script src="/static/ui.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="icon" href="/" aria-label="Kütüphaneye dön" title="Kütüphane"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></a>
+    <div class="book-title" id="bookTitle"></div>
+    <button class="icon" id="settingsBtn" aria-label="Görünüm" aria-expanded="false" title="Görünüm">Aa</button>
+    <button class="icon" id="tocBtn" aria-label="İçindekiler" aria-expanded="false" title="İçindekiler"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg></button>
+  </header>
+
+  <main class="stage" id="stage">
+    <button class="turn" id="prevBtn" aria-label="Önceki sayfa"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <iframe id="frame" class="loading" title="Kitap sayfası"></iframe>
+    <button class="turn" id="nextBtn" aria-label="Sonraki sayfa"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+
+    <nav class="panel" id="tocPanel" aria-label="İçindekiler" hidden></nav>
+    <section class="panel" id="settingsPanel" aria-label="Görünüm" hidden>
+      <div class="set-label">Yazı boyutu</div>
+      <div class="choices"><button data-size="-1" aria-label="Yazıyı küçült">A−</button><button data-size="1" aria-label="Yazıyı büyüt">A+</button></div>
+      <div class="set-label">Yazı tipi</div>
+      <div class="choices"><button data-font="book">Kitabınki</button><button data-font="serif">Serif</button><button data-font="sans">Sans</button></div>
+      <div class="set-label">Sayfa rengi</div>
+      <div class="choices"><button data-paper="light">Açık</button><button data-paper="sepia">Sepya</button><button data-paper="dark">Koyu</button></div>
+    </section>
+    <div class="notice" id="notice" role="status" hidden></div>
+  </main>
+
+  <footer class="foot">
+    <div class="ruler" id="ruler" aria-hidden="true"></div>
+    <div class="labels"><span id="chapterLabel"></span><span id="progressLabel"></span></div>
+  </footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const bookId = Number(location.pathname.split('/')[2]);
+const clientId = 'web-' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
+const frame = $('frame');
+
+let book = null;       // spine, contents and title from the server
+let chapter = null;    // the open chapter: its document, sentence anchors and page count
+let place = null;      // where the reader is: {spine_index, span, chapter_progress, finished}
+
+// --- Appearance -------------------------------------------------------------
+const token = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const FONTS = { serif: 'Charter, "Bitstream Charter", Georgia, serif', sans: '-apple-system, "Segoe UI", Roboto, sans-serif' };
+const look = {
+  size: 19, font: 'book', paper: localStorage.getItem('gb_theme') === 'dark' ? 'dark' : 'light',
+  ...JSON.parse(localStorage.getItem('gb_reader_look') || '{}'),
+};
+
+function applyLook() {
+  localStorage.setItem('gb_reader_look', JSON.stringify(look));
+  document.documentElement.dataset.paper = look.paper;
+  document.querySelector('meta[name="theme-color"]').content = token('--page');
+  if (book) document.documentElement.style.setProperty('--book', readableOn(token('--page'), ownColor(book), 3));
+  document.querySelectorAll('#settingsPanel [data-font]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.font === look.font));
+  document.querySelectorAll('#settingsPanel [data-paper]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.paper === look.paper));
+}
+
+function chapterCss(width, height, columns, pad) {
+  const page = token('--page'), ink = token('--ink');
+  const top = 12, bottom = 12;
+  return `
+    html { margin: 0 !important; padding: 0 !important; width: ${width}px !important; height: ${height}px !important;
+      overflow: hidden !important; font-size: ${look.size}px !important; background: ${page} !important;
+      -webkit-text-size-adjust: 100% !important; text-size-adjust: 100% !important; touch-action: manipulation; }
+    body { box-sizing: border-box !important; width: ${width}px !important; height: ${height}px !important;
+      min-width: 0 !important; max-width: none !important; min-height: 0 !important; max-height: none !important;
+      margin: 0 !important; padding: ${top}px ${pad}px ${bottom}px !important; border: 0 !important; float: none !important;
+      position: static !important; overflow: visible !important; overflow-wrap: break-word;
+      -webkit-hyphens: auto; hyphens: auto;
+      columns: auto ${columns} !important; column-gap: ${pad * 2}px !important; column-fill: auto !important;
+      color: ${ink} !important; background: transparent !important; }
+    img, svg, video { max-width: 100% !important; max-height: ${height - top - bottom}px !important; object-fit: contain; break-inside: avoid; }
+    h1, h2, h3, h4, h5, h6 { -webkit-hyphens: none; hyphens: none; }
+    pre { white-space: pre-wrap !important; }
+    table { max-width: 100% !important; }
+    a { color: ${readableOn(page, ownColor(book), 4.5)} !important; }
+    ${look.font === 'book' ? '' : `body, body * { font-family: ${FONTS[look.font]} !important; }`}
+    ${look.paper === 'light' ? '' : 'body *:not(a):not(a *) { color: inherit !important; } body * { background-color: transparent !important; }'}
+  `;
+}
+// Defaults a book may override: placed before its own styles
+const BASE_CSS = `body { font-family: ${FONTS.serif}; line-height: 1.55; }`;
+
+// --- Chapter layout ---------------------------------------------------------
+/**
+ * Every sentence anchor with the share of the chapter's visible text before it, counted the way the server does
+ * (epub_tools._extract_kobo_spans_detailed), so the percentage on screen matches the one that is synced.
+ */
+function readAnchors(body) {
+  const anchors = [];
+  let count = 0, text = '';
+  const flush = (separator) => {
+    const length = text.replace(/\s+/g, ' ').trim().length;
+    if (length) count += length + separator;
+    text = '';
+  };
+  (function walk(node) {
+    for (const child of node.childNodes) {
+      if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) text += child.data;
+      if (child.nodeType !== Node.ELEMENT_NODE || /^(script|style)$/i.test(child.localName)) continue;
+      text += ' ';
+      if (child.localName.toLowerCase() === 'span' && /^kobo\.\d+\.\d+$/.test(child.id)) {
+        flush(1);
+        anchors.push({ id: child.id, element: child, before: count, page: 0 });
+      }
+      walk(child);
+      text += ' ';
+    }
+  })(body);
+  flush(0);
+  for (const a of anchors) a.progress = Math.min(1, a.before / Math.max(count, 1));
+  return anchors;
+}
+
+function pageOf(element) {
+  const rect = element.getClientRects()[0] || element.getBoundingClientRect();
+  return Math.max(0, Math.min(chapter.pages - 1, Math.floor((rect.left + chapter.page * chapter.width) / chapter.width)));
+}
+
+function layoutChapter() {
+  const stage = $('stage').getBoundingClientRect();
+  const width = Math.floor(Math.min(stage.width >= 900 ? stage.width - 120 : stage.width, 1180) / 2) * 2;
+  const height = Math.floor(stage.height);
+  const columns = width >= 820 ? 2 : 1;
+  const pad = columns === 2 ? 36 : width >= 600 ? Math.max(40, Math.floor((width - 640) / 2)) : 22;
+  frame.style.width = width + 'px';
+  Object.assign(chapter, { width, pages: 1, page: 0 });
+  const { doc, style, anchors } = chapter;
+  if (!doc.body) return;
+  style.textContent = chapterCss(width, height, columns, pad);
+  doc.body.style.transform = 'none';
+  const columnCount = Math.max(1, Math.ceil((doc.body.scrollWidth - pad) / (width / columns)));
+  chapter.pages = Math.ceil(columnCount / columns);
+  for (const a of anchors) a.page = pageOf(a.element);
+  chapter.headings = book.toc.filter((t) => t.spine_index === chapter.index).map((t) => {
+    const element = t.fragment && doc.getElementById(t.fragment);
+    return { ...t, page: element ? pageOf(element) : 0 };
+  });
+}
+
+function showPage(page) {
+  chapter.page = Math.max(0, Math.min(chapter.pages - 1, page));
+  if (chapter.doc.body) chapter.doc.body.style.transform = `translateX(${-chapter.page * chapter.width}px)`;
+}
+
+/** The page a target is on. Targets: {page}, {last}, {fragment}, {progress} or a saved place {span, chapter_progress}. */
+function findPage(target) {
+  if (target.last) return chapter.pages - 1;
+  if (target.page !== undefined) return target.page;
+  if (target.fragment !== undefined) {
+    const element = target.fragment && chapter.doc.getElementById(target.fragment);
+    return element ? pageOf(element) : 0;
+  }
+  const { anchors } = chapter;
+  const progress = target.progress ?? target.chapter_progress ?? 0;
+  if (!anchors.length) return Math.min(chapter.pages - 1, Math.floor(progress * chapter.pages));
+  const exact = target.span && anchors.find((a) => a.id === target.span);
+  return (exact || anchors.findLast((a) => a.progress <= progress + 1e-6) || anchors[0]).page;
+}
+
+/** What to remember for the open page: its first new sentence, exactly as a Kobo reports it. */
+function placeOnPage() {
+  const { anchors, page, pages, index } = chapter;
+  const anchor = anchors.find((a) => a.page === page) || anchors.findLast((a) => a.page < page);
+  return {
+    spine_index: index,
+    span: anchor ? anchor.id : null,
+    chapter_progress: anchor ? anchor.progress : page / pages,
+    finished: index === book.spine.length && page === pages - 1,
+  };
+}
+
+/** A position from the server, or an already remembered place, as a place. */
+const toPlace = ({ spine_index, span, chapter_progress, finished, percentage }) =>
+  ({ spine_index, span, chapter_progress, finished: finished ?? percentage >= 1 });
+
+let loadCount = 0;
+async function openChapter(index, target) {
+  const load = ++loadCount;
+  frame.classList.add('loading');
+  await new Promise((resolve) => {
+    frame.onload = resolve;
+    // replace(): chapters must not pile up in the browser's back history
+    frame.contentWindow.location.replace(chapterUrl(index));
+  });
+  if (load !== loadCount) return false;
+  const doc = frame.contentDocument;  // null when the browser shows its own error page
+  const [navigation] = doc ? frame.contentWindow.performance.getEntriesByType('navigation') : [];
+  if (!doc || navigation?.responseStatus >= 500) throw new Error('Chapter did not load');
+  if (doc.fonts) await Promise.race([doc.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
+  if (load !== loadCount) return false;
+
+  // Hyphenation needs to know the language; many books only state it in their metadata
+  const html = doc.documentElement;
+  if (!html.lang) html.lang = html.getAttribute('xml:lang') || book.language;
+
+  const addStyle = (css, first) => {
+    const style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+    style.textContent = css;
+    const parent = doc.head || doc.documentElement;
+    parent.insertBefore(style, first ? parent.firstChild : null);
+    return style;
+  };
+  addStyle(BASE_CSS, true);
+  chapter = { index, doc, style: addStyle('', false), anchors: doc.body ? readAnchors(doc.body) : [], headings: [] };
+  layoutChapter();
+  showPage(findPage(target));
+  listenForTurns(doc);
+  frame.classList.remove('loading');
+  return true;
+}
+
+/** Open a chapter; if it cannot be loaded, return to the page being read, which the browser still has cached. */
+async function tryChapter(index, target) {
+  try {
+    return await openChapter(index, target);
+  } catch (err) {
+    if (!place) throw err;
+    chapter = null;
+    showNotice('Bölüm yüklenemedi. Bağlantını kontrol et.', [['Sayfayı yenile', () => location.reload()]]);
+    await openChapter(place.spine_index, place);
+    showProgress();
+    return false;
+  }
+}
+
+function chapterUrl(index) {
+  return book.content_base + book.spine[index - 1].href.split('/').map(encodeURIComponent).join('/');
+}
+
+/** Go to a place without counting it as reading. */
+async function goTo(target) {
+  if (chapter && chapter.index === target.spine_index) showPage(findPage(target));
+  else if (!(await tryChapter(target.spine_index, target))) return false;
+  place = target.span !== undefined ? toPlace(target) : placeOnPage();
+  showProgress();
+  return true;
+}
+
+function relayout() {
+  if (!chapter || !place) return;
+  layoutChapter();
+  showPage(findPage(place));  // `place` stays as it is: resizing is not reading
+  showProgress();
+}
+
+// --- Turning pages ----------------------------------------------------------
+let turning = false;
+async function turn(step) {
+  if (turning || !chapter) return;
+  turning = true;
+  try {
+    const page = chapter.page + step;
+    const next = page < 0 ? { index: chapter.index - 1, target: { last: true } }
+      : page >= chapter.pages ? { index: chapter.index + 1, target: { page: 0 } } : null;
+    if (!next) showPage(page);
+    else if (next.index < 1 || next.index > book.spine.length) return;
+    else if (!(await tryChapter(next.index, next.target))) return;
+    place = placeOnPage();
+    showProgress();
+    clearTimeout(dwellTimer);
+    if (!conflict && !notice.offline) hideNotice();
+    rememberPlace();
+  } finally {
+    turning = false;
+  }
+}
+
+/** Contents and in-book links: a look at a footnote is not progress, so save only after staying a while. */
+let dwellTimer;
+async function jump(target) {
+  const from = place;
+  if (!(await goTo(target))) return;
+  clearTimeout(dwellTimer);
+  dwellTimer = setTimeout(rememberPlace, 10000);
+  showNotice('Başka bir yere geçtin.', [['Geri dön', () => { clearTimeout(dwellTimer); goTo(from); }]], 10000);
+}
+
+function followLink(link) {
+  const url = new URL(link.href, chapter.doc.baseURI);
+  const base = new URL(book.content_base, location.origin);
+  if (url.origin === base.origin && url.pathname.startsWith(base.pathname)) {
+    const href = decodeURIComponent(url.pathname.slice(base.pathname.length));
+    const index = book.spine.findIndex((s) => s.href === href) + 1;
+    if (index) jump({ spine_index: index, fragment: decodeURIComponent(url.hash.slice(1)) });
+  } else if (/^(https?|mailto):$/.test(url.protocol)) {
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+  }
+}
+
+function onKey(e) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.key === 'Escape') return closePanels();
+  if (e.key === ' ' && e.target.closest && e.target.closest('button, a')) return;
+  const step = { ArrowRight: 1, PageDown: 1, ArrowLeft: -1, PageUp: -1, ' ': e.shiftKey ? -1 : 1 }[e.key];
+  if (!step) return;
+  e.preventDefault();
+  turn(step);
+}
+
+let wheelIdle, wheelUsed = false;
+function onWheel(e) {
+  if (e.ctrlKey) return;  // pinch zoom
+  e.preventDefault();
+  clearTimeout(wheelIdle);
+  wheelIdle = setTimeout(() => { wheelUsed = false; }, 140);  // one page per gesture, inertia included
+  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+  if (wheelUsed || Math.abs(delta) < 8) return;
+  wheelUsed = true;
+  turn(delta > 0 ? 1 : -1);
+}
+
+function listenForTurns(doc) {
+  let start = null, swiped = false;
+  doc.addEventListener('keydown', onKey);
+  doc.addEventListener('wheel', onWheel, { passive: false });
+  doc.addEventListener('touchstart', (e) => {
+    swiped = false;
+    start = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+  }, { passive: true });
+  doc.addEventListener('touchend', (e) => {
+    if (!start || !doc.getSelection().isCollapsed) return;
+    const dx = e.changedTouches[0].clientX - start.x, dy = e.changedTouches[0].clientY - start.y;
+    if (Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    swiped = true;
+    turn(dx < 0 ? 1 : -1);
+  });
+  doc.addEventListener('click', (e) => {
+    const link = e.target.closest('a');
+    if (link) {
+      e.preventDefault();
+      if (link.href && typeof link.href === 'string') followLink(link);
+      return;
+    }
+    if (swiped || closePanels() || !doc.getSelection().isCollapsed) return;
+    if (e.clientX < chapter.width * 0.3) turn(-1);
+    else if (e.clientX > chapter.width * 0.7) turn(1);
+  });
+  // Selecting text or finding a word can scroll the hidden overflow and leave the columns off the page
+  doc.addEventListener('scroll', () => doc.defaultView.scrollTo(0, 0));
+}
+
+// --- Labels -----------------------------------------------------------------
+function percentOf(p) {
+  if (p.finished) return 1;
+  const s = book.spine[p.spine_index - 1];
+  return s.start + (s.end - s.start) * p.chapter_progress;
+}
+
+function currentHeading() {
+  return chapter.headings.findLast((t) => t.page <= chapter.page) || book.toc.findLast((t) => t.spine_index < chapter.index);
+}
+
+function showProgress() {
+  const heading = currentHeading();
+  $('chapterLabel').textContent = heading ? heading.label : '';
+  $('progressLabel').textContent = `Bölümde ${chapter.page + 1}/${chapter.pages} · ${formatPercent(percentOf(place))}`;
+  $('ruler').innerHTML = rulerHtml(book.spine.map((s) => s.end), percentOf(place), 0.006);
+}
+
+// The ruler is the whole book: point at it to see what is there, click to go
+function placeOnRuler(e) {
+  const box = $('ruler').getBoundingClientRect();
+  const share = Math.max(0, Math.min(0.9999, (e.clientX - box.left) / box.width));
+  const index = book.spine.findIndex((s) => share < s.end) + 1 || book.spine.length;
+  const { start, end } = book.spine[index - 1];
+  return { share, index, progress: (share - start) / Math.max(end - start, 1e-9) };
+}
+$('ruler').onpointermove = (e) => {
+  if (!chapter || e.pointerType === 'touch') return;
+  const { share, index } = placeOnRuler(e);
+  const heading = book.toc.findLast((t) => t.spine_index <= index);
+  $('chapterLabel').textContent = heading ? heading.label : '';
+  $('progressLabel').textContent = formatPercent(share);
+};
+$('ruler').onpointerleave = () => { if (chapter) showProgress(); };
+$('ruler').onclick = (e) => {
+  if (!chapter) return;
+  const { index, progress } = placeOnRuler(e);
+  jump({ spine_index: index, progress });
+};
+
+const notice = { offline: false, timer: 0 };
+function showNotice(text, actions = [], duration = 0) {
+  clearTimeout(notice.timer);
+  const box = $('notice');
+  box.replaceChildren(Object.assign(document.createElement('span'), { textContent: text }));
+  for (const [label, action] of actions) {
+    const button = Object.assign(document.createElement('button'), { textContent: label });
+    button.onclick = () => { hideNotice(); action(); };
+    box.append(button);
+  }
+  box.hidden = false;
+  if (duration) notice.timer = setTimeout(hideNotice, duration);
+}
+function hideNotice() { $('notice').hidden = true; }
+
+// --- Sync -------------------------------------------------------------------
+const UNSAVED_KEY = `gb_reader_unsaved_${bookId}`;
+let knownRev = '';      // the server position this page started from or last saved
+let unsaved = null;     // a place the server does not have yet, also kept in localStorage
+let saving = null;      // AbortController of the running save
+let conflict = false;   // another device moved the book; the reader is being asked
+let saveTimer;
+
+const elsewhere = ({ source }) => source === 'web' ? 'başka bir tarayıcıda' : onDevice(source);
+const samePlace = (a, b) => a.spine_index === b.spine_index && a.span === b.span && Math.abs(a.chapter_progress - b.chapter_progress) < 0.002;
+
+async function api(path, options) {
+  const res = await fetch(`/api/books/${bookId}${path}`, { credentials: 'same-origin', ...options });
+  if (res.status === 401) {
+    location.replace('/?next=' + encodeURIComponent(location.pathname));
+    return new Promise(() => {});
+  }
+  return res;
+}
+
+function rememberPlace() {
+  unsaved = place;
+  localStorage.setItem(UNSAVED_KEY, JSON.stringify({ place, base_rev: knownRev, at: Date.now() }));
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(save, 1200);
+}
+
+async function save({ leaving = false } = {}) {
+  clearTimeout(saveTimer);
+  if (!unsaved || conflict) return;
+  if (saving) {
+    if (!leaving) return;  // the running save picks up the newer place when it ends
+    saving.abort();
+  }
+  const sent = unsaved;
+  const run = saving = new AbortController();
+  let retry = false;
+  try {
+    const res = await api('/position', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...sent, base_rev: knownRev, client_id: clientId }),
+      keepalive: leaving,
+      signal: run.signal,
+    });
+    const body = await res.json();
+    if (res.status === 409) return askWhichPlace(body.position);
+    if (!res.ok) throw new Error(res.status);
+    knownRev = body.rev;
+    if (unsaved === sent) {
+      unsaved = null;
+      localStorage.removeItem(UNSAVED_KEY);
+    } else retry = true;
+    if (notice.offline) { notice.offline = false; hideNotice(); }
+  } catch (err) {
+    if (run.signal.aborted) return;
+    notice.offline = true;
+    showNotice('Bağlantı yok. Kaldığın yer bağlantı gelince eşitlenecek.');
+    saveTimer = setTimeout(save, 10000);
+  } finally {
+    if (saving === run) saving = null;
+  }
+  if (retry) save();
+}
+
+function askWhichPlace(remote) {
+  conflict = true;
+  const keepReading = (action) => () => { conflict = false; knownRev = remote.rev; action(); };
+  showNotice(`Bu kitap ${elsewhere(remote)} ${formatPercent(remote.percentage)} konumuna gelmiş.`, [
+    ['Oraya git', keepReading(() => { forgetUnsaved(); goTo(remote); })],
+    ['Burada kal', keepReading(rememberPlace)],
+  ]);
+}
+
+function forgetUnsaved() {
+  clearTimeout(saveTimer);
+  clearTimeout(dwellTimer);
+  unsaved = null;
+  localStorage.removeItem(UNSAVED_KEY);
+}
+
+/** Coming back to this tab: follow the book if it was read somewhere else in the meantime. */
+async function followOtherDevices() {
+  if (!place || conflict) return;
+  if (unsaved) return save();
+  let remote;
+  try {
+    const res = await api('/position');
+    if (!res.ok) return;
+    remote = await res.json();
+  } catch { return; }
+  if (remote.rev === knownRev || unsaved || saving) return;
+  const from = place;
+  knownRev = remote.rev;
+  clearTimeout(dwellTimer);
+  await goTo(remote);
+  showNotice(`${elsewhere(remote).replace(/^./, (c) => c.toLocaleUpperCase('tr'))} kaldığın yere geçildi.`, [
+    ['Geri dön', async () => { await goTo(from); rememberPlace(); }],
+  ], 10000);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') save({ leaving: true });
+  else followOtherDevices();
+});
+window.addEventListener('pagehide', () => save({ leaving: true }));
+window.addEventListener('pageshow', (e) => { if (e.persisted) followOtherDevices(); });
+window.addEventListener('online', () => save());
+
+// --- Panels -----------------------------------------------------------------
+const panels = [['tocBtn', 'tocPanel'], ['settingsBtn', 'settingsPanel']];
+function closePanels() {
+  const open = panels.some(([, panel]) => !$(panel).hidden);
+  for (const [button, panel] of panels) {
+    $(panel).hidden = true;
+    $(button).setAttribute('aria-expanded', 'false');
+  }
+  return open;
+}
+for (const [button, panel] of panels) {
+  $(button).onclick = () => {
+    const show = $(panel).hidden;
+    closePanels();
+    $(panel).hidden = !show;
+    $(button).setAttribute('aria-expanded', show);
+    if (show && panel === 'tocPanel') renderToc();
+  };
+}
+
+function renderToc() {
+  const current = currentHeading();
+  $('tocPanel').replaceChildren(...book.toc.map((t) => {
+    const item = Object.assign(document.createElement('button'), { className: 'toc-item', textContent: t.label });
+    item.style.paddingLeft = 10 + t.depth * 16 + 'px';
+    if (current && t.id === current.id) item.setAttribute('aria-current', 'true');
+    item.onclick = () => { closePanels(); jump({ spine_index: t.spine_index, fragment: t.fragment }); };
+    return item;
+  }));
+  const here = $('tocPanel').querySelector('[aria-current]');
+  if (here) here.scrollIntoView({ block: 'center' });
+}
+
+$('settingsPanel').addEventListener('click', (e) => {
+  const { size, font, paper } = e.target.dataset;
+  if (size) look.size = Math.max(13, Math.min(34, look.size + Number(size) * 1.5));
+  else if (font) look.font = font;
+  else if (paper) look.paper = paper;
+  else return;
+  applyLook();
+  relayout();
+});
+
+$('prevBtn').onclick = () => turn(-1);
+$('nextBtn').onclick = () => turn(1);
+document.addEventListener('keydown', onKey);
+let resizeTimer;
+new ResizeObserver(() => { clearTimeout(resizeTimer); resizeTimer = setTimeout(relayout, 120); }).observe($('stage'));
+
+// --- Start ------------------------------------------------------------------
+(async () => {
+  applyLook();
+  const res = await api('/reader');
+  if (!res.ok) return showNotice('Bu kitap açılamadı.', [['Kütüphaneye dön', () => { location.href = '/'; }]]);
+  book = await res.json();
+  applyLook();
+  document.title = book.title;
+  $('bookTitle').textContent = splitTitle(book.title)[0];
+  if (!book.toc.length) book.toc = book.spine.map((s, i) => ({ label: `Bölüm ${i + 1}`, href: s.href, fragment: '', depth: 0 }));
+  book.toc.forEach((t, id) => { t.id = id; t.spine_index = book.spine.findIndex((s) => s.href === t.href) + 1; });
+
+  const { position } = book;
+  knownRev = position.rev;
+  const stored = JSON.parse(localStorage.getItem(UNSAVED_KEY) || 'null');
+  if (stored && stored.base_rev === knownRev && !samePlace(stored.place, position)) {
+    await goTo(stored.place);
+    return rememberPlace();
+  }
+  localStorage.removeItem(UNSAVED_KEY);
+  await goTo(position);
+  if (stored && !samePlace(stored.place, position) && stored.at > Date.parse(position.updated_at) + 2000) {
+    showNotice(`Bu kitap ${elsewhere(position)} da okunmuş; bu tarayıcıdaki son yerin eşitlenmemişti.`, [
+      ['Son yerime git', async () => { await goTo(stored.place); rememberPlace(); }],
+    ], 20000);
+  }
+})().catch(() => showNotice('Bağlantı kurulamadı.', [['Yeniden dene', () => location.reload()]]));
+</script>
+</body>
+</html>

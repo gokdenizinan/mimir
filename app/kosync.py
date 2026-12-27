@@ -73,8 +73,8 @@ def kosync_get_progress(document: str, request: Request):
                 "document": document,
                 "progress": rs["kosync_progress"] or f"/body/DocFragment[{rs['spine_index']}]/body",
                 "percentage": round(float(rs["percentage"] or 0.0), 6),
-                "device": rs["kosync_device"] or "gokdeniz-books",
-                "device_id": rs["kosync_device_id"] or "gokdeniz-books",
+                "device": rs["kosync_device"] or "mimir",
+                "device_id": rs["kosync_device_id"] or "mimir",
                 "timestamp": int(rs["updated_epoch"] or utcnow_epoch()),
             }
             logger.info(

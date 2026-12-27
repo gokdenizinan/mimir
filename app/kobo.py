@@ -374,11 +374,13 @@ async def kobo_book_state(token: str, book_uuid: str, request: Request):
             remaining_minutes=int(stats["RemainingTimeMinutes"]) if stats.get("RemainingTimeMinutes") is not None else None,
         )
         logger.info(
-            "[KOBO PUT state] book=%s in_pct=%s in_chap=%s in_loc=%s -> saved_pct=%.4f xpath=%s",
+            "[KOBO PUT state] book=%s device_time=%s in_pct=%s in_chap=%s in_loc=%s -> %s pct=%.4f xpath=%s",
             book["id"],
+            bm.get("LastModified"),
             bm.get("ProgressPercent"),
             bm.get("ContentSourceProgressPercent"),
             loc,
+            "saved" if saved.get("last_source") == "kobo" else f"kept newer {saved.get('last_source')}",
             float(saved.get("percentage") or 0.0),
             saved.get("kosync_progress"),
         )

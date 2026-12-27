@@ -12,7 +12,7 @@ from typing import Iterator
 
 DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
 BOOKS_DIR = DATA_DIR / "books"
-DB_PATH = DATA_DIR / "gokdeniz_books.db"
+DB_PATH = DATA_DIR / os.environ.get("DB_FILE", "mimir.db")
 
 
 def utcnow_iso() -> str:
@@ -182,6 +182,24 @@ def init_db() -> None:
             );
             """
         )
+        _migrate_reading_states(conn)
+
+
+def _migrate_reading_states(conn: sqlite3.Connection) -> None:
+    """Add the columns that remember the last position the Kobo itself reported."""
+    columns = {r["name"] for r in conn.execute("PRAGMA table_info(reading_states)").fetchall()}
+    if "kobo_put_location" in columns:
+        return
+    conn.execute("ALTER TABLE reading_states ADD COLUMN kobo_put_location TEXT NOT NULL DEFAULT ''")
+    conn.execute("ALTER TABLE reading_states ADD COLUMN kobo_put_status TEXT NOT NULL DEFAULT ''")
+    conn.execute(
+        """
+        UPDATE reading_states
+        SET kobo_put_location = kobo_location_source || '#' || kobo_location_value,
+            kobo_put_status = kobo_status
+        WHERE last_source = 'kobo' AND kobo_location_value != ''
+        """
+    )
 
 
 def get_primary_user(conn: sqlite3.Connection) -> sqlite3.Row | None:
