@@ -70,6 +70,7 @@ Most cross-platform sync tools only pass coarse book percentages, which frequent
 ### Web Reader (`/read/{id}`)
 
 - One or two pages at a time, turned by click, swipe, wheel or keyboard. Font size, typeface and light / sepia / dark paper are adjustable.
+- Pages turn like paper: the corner lifts, the leaf folds over and the next page is already printed on its back, with a rustle generated in the browser. Both can be switched off, and the effect is off by default for readers who ask for reduced motion.
 - The ruler at the bottom has one segment per chapter, as wide as the chapter is long. Click it to jump, then go back with one click.
 - Opens the **KEPUB**, so the browser reports the same `koboSpan` anchors a Kobo does and every position goes through the same translation to X4 / KOReader.
 - Opens at the last position from any device. Only turning a page changes the position: opening, resizing and looking something up through the contents do not.
@@ -152,6 +153,7 @@ books.example.com {
 | `app/epub_tools.py` | `kepubify` wrapper, partial-MD5 hashing, visible-text `koboSpan` indexer, DOM XPath ↔ `KoboSpan` translator |
 | `app/library.py` & `app/db.py` | SQLite WAL schema, book ingestion, hash auto-matching, bidirectional progress state |
 | `app/static/index.html` | Library page: current book, shelf, drag-and-drop upload, device setup (no dependencies, light and dark) |
+| `app/static/page-turn.js` | Geometry of the turning leaf and the synthesised paper sound |
 | `app/static/ui.css` & `app/static/ui.js` | Colours, type, icons and the chapter ruler shared by the library and the reader |
 | `tests/` | Reading-position tests across Kobo, KOSync and the web reader |
 

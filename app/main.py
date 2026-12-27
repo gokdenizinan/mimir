@@ -461,7 +461,7 @@ def health():
 @app.get("/static/{name}")
 def shared_asset(name: str):
     """Look and helpers shared by the library and the reader."""
-    if name not in ("ui.css", "ui.js", "icon.svg"):
+    if name not in ("ui.css", "ui.js", "page-turn.js", "icon.svg"):
         raise HTTPException(status_code=404, detail="Bulunamadı")
     return FileResponse(STATIC_DIR / name, headers={"Cache-Control": "no-cache"})
 

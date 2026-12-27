@@ -31,8 +31,30 @@
   }
 
   .stage { position: relative; min-height: 0; display: flex; justify-content: center; }
-  .stage iframe { border: 0; height: 100%; display: block; background: var(--page); }
-  .stage iframe.loading { visibility: hidden; }
+  .sheets { position: relative; flex: none; height: 100%; }
+  .sheets iframe { border: 0; height: 100%; display: block; background: var(--page); }
+  .sheets iframe.loading { visibility: hidden; }
+
+  /* Turning a page: copies of the open chapter and a loose leaf on top of the real page, only shown while it moves */
+  :root { --shadow: 20, 24, 22; --shadow-strength: .34; --shine: rgba(255,255,255,.34); }
+  :root[data-paper="sepia"] { --shadow: 62, 42, 16; }
+  :root[data-paper="dark"] { --shadow: 0, 0, 0; --shadow-strength: .85; --shine: rgba(255,255,255,.13); }
+  .sheets.turning { z-index: 3; }
+  .sheets.turning.single { overflow-x: clip; }
+  .sheets.turning #frame { position: relative; }
+  .copy, .leaf, .leaf *, .cast { position: absolute; top: 0; left: 0; pointer-events: none; }
+  .copy, .leaf, .cast { visibility: hidden; }
+  .turning .copy.on, .turning .leaf.on, .turning .cast.on { visibility: visible; }
+  .leaf { height: 100%; z-index: 4; transform-origin: 100% 0; will-change: transform; }
+  .leaf .sheet { width: 100%; height: 100%; background: var(--page); }
+  .single .leaf .copy { transform: scaleX(-1); opacity: .1; }  /* the print of the front shines through */
+  .cast { height: 100%; z-index: 2; overflow: hidden; }
+  .fold-shade { height: 4000px; transform-origin: 0 0; will-change: transform; }
+  .leaf .fold-shade {
+    width: 62%; background: linear-gradient(90deg, rgba(var(--shadow), .3), rgba(var(--shadow), .07) 9%, var(--shine) 24%, transparent 46%, rgba(var(--shadow), .07) 78%, transparent);
+  }
+  .cast .fold-shade { width: 110px; position: absolute; background: linear-gradient(90deg, rgba(var(--shadow), var(--shadow-strength)), rgba(var(--shadow), .1) 45%, transparent); }
+  .leaf .edge { left: auto; right: 100%; width: 34px; height: 100%; background: linear-gradient(270deg, rgba(var(--shadow), var(--shadow-strength)), rgba(var(--shadow), .08) 40%, transparent); }
   .turn { flex: 1; min-width: 0; padding: 0; display: none; place-items: center; color: var(--muted); }
   .turn svg { width: 28px; height: 28px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; transition: transform 140ms var(--ease-out); }
   .turn:active svg { transform: scale(.9); }
@@ -74,6 +96,13 @@
   .choices [data-size="-1"] { font-size: 14px; }
   .choices [data-size="1"] { font-size: 20px; }
 
+  .switch { display: flex; align-items: center; justify-content: space-between; gap: 16px; width: 100%; padding: 7px 0; text-align: left; font-size: 15px; }
+  .switch::after {
+    content: ''; flex-shrink: 0; width: 46px; height: 28px; border-radius: 14px; transition: background-color 160ms ease, background-position 160ms var(--ease-out);
+    background: radial-gradient(circle at center, #fff 10.5px, transparent 11.2px) -9px 0 / 100% 100% no-repeat var(--track);
+  }
+  .switch[aria-checked="true"]::after { background-position: 9px 0; background-color: var(--book); }
+
   .notice {
     position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 6;
     display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; width: max-content; max-width: calc(100% - 24px);
@@ -85,6 +114,7 @@
   .notice button { height: 34px; padding: 0 14px; border-radius: 17px; font-weight: 650; background: color-mix(in srgb, currentColor 17%, transparent); }
 </style>
 <script src="/static/ui.js"></script>
+<script src="/static/page-turn.js"></script>
 </head>
 <body>
   <header class="bar">
@@ -96,7 +126,7 @@
 
   <main class="stage" id="stage">
     <button class="turn" id="prevBtn" aria-label="Önceki sayfa"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
-    <iframe id="frame" class="loading" title="Kitap sayfası"></iframe>
+    <div class="sheets" id="sheets"><iframe id="frame" class="loading" title="Kitap sayfası"></iframe></div>
     <button class="turn" id="nextBtn" aria-label="Sonraki sayfa"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
 
     <nav class="panel" id="tocPanel" aria-label="İçindekiler" hidden></nav>
@@ -107,6 +137,9 @@
       <div class="choices"><button data-font="book">Kitabınki</button><button data-font="serif">Serif</button><button data-font="sans">Sans</button></div>
       <div class="set-label">Sayfa rengi</div>
       <div class="choices"><button data-paper="light">Açık</button><button data-paper="sepia">Sepya</button><button data-paper="dark">Koyu</button></div>
+      <div class="set-label">Sayfa çevirme</div>
+      <button class="switch" role="switch" data-toggle="flip">Kâğıt efekti</button>
+      <button class="switch" role="switch" data-toggle="sound">Sayfa sesi</button>
     </section>
     <div class="notice" id="notice" role="status" hidden></div>
   </main>
@@ -131,6 +164,7 @@ const token = (name) => getComputedStyle(document.documentElement).getPropertyVa
 const FONTS = { serif: 'Charter, "Bitstream Charter", Georgia, serif', sans: '-apple-system, "Segoe UI", Roboto, sans-serif' };
 const look = {
   size: 19, font: 'book', paper: localStorage.getItem('gb_theme') === 'dark' ? 'dark' : 'light',
+  flip: !matchMedia('(prefers-reduced-motion: reduce)').matches, sound: true,
   ...JSON.parse(localStorage.getItem('gb_reader_look') || '{}'),
 };
 
@@ -141,6 +175,7 @@ function applyLook() {
   if (book) document.documentElement.style.setProperty('--book', readableOn(token('--page'), ownColor(book), 3));
   document.querySelectorAll('#settingsPanel [data-font]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.font === look.font));
   document.querySelectorAll('#settingsPanel [data-paper]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.paper === look.paper));
+  document.querySelectorAll('#settingsPanel [data-toggle]').forEach((b) => b.setAttribute('aria-checked', look[b.dataset.toggle]));
 }
 
 function chapterCss(width, height, columns, pad) {
@@ -212,10 +247,10 @@ function layoutChapter() {
   const columns = width >= 820 ? 2 : 1;
   const pad = columns === 2 ? 36 : width >= 600 ? Math.max(40, Math.floor((width - 640) / 2)) : 22;
   frame.style.width = width + 'px';
-  Object.assign(chapter, { width, pages: 1, page: 0 });
+  Object.assign(chapter, { width, height, columns, pages: 1, page: 0, css: chapterCss(width, height, columns, pad) });
   const { doc, style, anchors } = chapter;
   if (!doc.body) return;
-  style.textContent = chapterCss(width, height, columns, pad);
+  style.textContent = chapter.css;
   doc.body.style.transform = 'none';
   const columnCount = Math.max(1, Math.ceil((doc.body.scrollWidth - pad) / (width / columns)));
   chapter.pages = Math.ceil(columnCount / columns);
@@ -262,21 +297,17 @@ function placeOnPage() {
 const toPlace = ({ spine_index, span, chapter_progress, finished, percentage }) =>
   ({ spine_index, span, chapter_progress, finished: finished ?? percentage >= 1 });
 
-let loadCount = 0;
-async function openChapter(index, target) {
-  const load = ++loadCount;
-  frame.classList.add('loading');
+/** Load a chapter's file into an iframe and return its document with an empty <style> for the layout. */
+async function loadInto(iframe, index) {
   await new Promise((resolve) => {
-    frame.onload = resolve;
+    iframe.onload = resolve;
     // replace(): chapters must not pile up in the browser's back history
-    frame.contentWindow.location.replace(chapterUrl(index));
+    iframe.contentWindow.location.replace(chapterUrl(index));
   });
-  if (load !== loadCount) return false;
-  const doc = frame.contentDocument;  // null when the browser shows its own error page
-  const [navigation] = doc ? frame.contentWindow.performance.getEntriesByType('navigation') : [];
+  const doc = iframe.contentDocument;  // null when the browser shows its own error page
+  const [navigation] = doc ? iframe.contentWindow.performance.getEntriesByType('navigation') : [];
   if (!doc || navigation?.responseStatus >= 500) throw new Error('Chapter did not load');
   if (doc.fonts) await Promise.race([doc.fonts.ready, new Promise((r) => setTimeout(r, 1500))]);
-  if (load !== loadCount) return false;
 
   // Hyphenation needs to know the language; many books only state it in their metadata
   const html = doc.documentElement;
@@ -290,11 +321,21 @@ async function openChapter(index, target) {
     return style;
   };
   addStyle(BASE_CSS, true);
-  chapter = { index, doc, style: addStyle('', false), anchors: doc.body ? readAnchors(doc.body) : [], headings: [] };
+  return { doc, style: addStyle('', false) };
+}
+
+let loadCount = 0;
+async function openChapter(index, target) {
+  const load = ++loadCount;
+  frame.classList.add('loading');
+  const { doc, style } = await loadInto(frame, index);
+  if (load !== loadCount) return false;
+  chapter = { index, doc, style, anchors: doc.body ? readAnchors(doc.body) : [], headings: [] };
   layoutChapter();
   showPage(findPage(target));
   listenForTurns(doc);
   frame.classList.remove('loading');
+  prepareCopies();
   return true;
 }
 
@@ -318,6 +359,7 @@ function chapterUrl(index) {
 
 /** Go to a place without counting it as reading. */
 async function goTo(target) {
+  endFlip();
   if (chapter && chapter.index === target.spine_index) showPage(findPage(target));
   else if (!(await tryChapter(target.spine_index, target))) return false;
   place = target.span !== undefined ? toPlace(target) : placeOnPage();
@@ -327,23 +369,170 @@ async function goTo(target) {
 
 function relayout() {
   if (!chapter || !place) return;
+  endFlip();
   layoutChapter();
   showPage(findPage(place));  // `place` stays as it is: resizing is not reading
   showProgress();
+  prepareCopies();
 }
+
+// --- The turning leaf -------------------------------------------------------
+// The real page changes at once; what moves is a drawing on top of it, made of two copies of the chapter:
+// `flat` lies next to the real page, `back` is the back of the leaf. See page-turn.js for the geometry.
+let copies = null;  // {flat, back}: each {iframe, index, doc, style, css}
+let flip = null;    // the running turn
+let copyTimer, copyLoad = 0;
+
+function buildCopies() {
+  const make = (className, parent) => {
+    const element = Object.assign(document.createElement(className === 'copy' ? 'iframe' : 'div'), { className });
+    if (className === 'copy') Object.assign(element, { tabIndex: -1, inert: true, title: '' });
+    element.setAttribute('aria-hidden', 'true');
+    return parent.appendChild(element);
+  };
+  const sheets = $('sheets');
+  const flat = { iframe: make('copy', sheets) };
+  const cast = make('cast', sheets), leaf = make('leaf', sheets), sheet = make('sheet', leaf);
+  copies = {
+    flat, back: { iframe: make('copy', sheet) }, cast, leaf, sheet,
+    castShade: make('fold-shade', cast), leafShade: make('fold-shade', sheet), edge: make('edge', leaf),
+  };
+}
+
+/** Get the copies ready for the open chapter while nothing else is going on. */
+function prepareCopies() {
+  clearTimeout(copyTimer);
+  if (!look.flip) return;
+  copyTimer = setTimeout(async () => {
+    if (flip) return prepareCopies();
+    if (!copies) buildCopies();
+    const load = ++copyLoad, { index } = chapter;
+    await Promise.all([copies.flat, copies.back].map(async (copy) => {
+      if (copy.index !== index) {
+        copy.index = 0;
+        const loaded = await loadInto(copy.iframe, index);
+        if (load !== copyLoad) return;
+        Object.assign(copy, loaded, { index, css: '' });
+      }
+      if (copy.css === chapter.css || chapter.index !== index) return;
+      copy.iframe.style.width = chapter.width + 'px';
+      copy.style.textContent = copy.css = chapter.css;
+    })).catch(() => {});  // without copies the page simply changes
+  }, 150);
+}
+
+const copiesReady = () => look.flip && copies && [copies.flat, copies.back].every((c) => c.index === chapter.index && c.css === chapter.css && c.doc.body);
+
+function showCopy(copy, page) {
+  copy.iframe.classList.toggle('on', page !== null);
+  if (page !== null) copy.doc.body.style.transform = `translateX(${-page * chapter.width}px)`;
+}
+
+/** Keep the old page in sight while the next chapter loads behind it. */
+function coverPage() {
+  showCopy(copies.flat, chapter.page);
+  copies.flat.iframe.style.zIndex = 3;
+  $('sheets').classList.add('turning');
+  flip = { covering: true };
+}
+
+function startFlip(step, from) {
+  const { width, height, columns, index, page } = chapter;
+  const { flat, back, leaf, cast } = copies;
+  const single = columns === 1, w = width / columns, spine = width - w;
+  const [upper, lower] = step > 0 ? [flat.iframe, frame] : [frame, flat.iframe];  // the earlier page lies on top
+  // Two pages: the back of the leaf is the later left page. One page: the earlier page itself, seen from behind.
+  const backPage = (step > 0) === single ? from.page : from.index === index ? page : null;
+  if (!flip) showCopy(flat, from.page);
+  showCopy(back, backPage);
+  $('sheets').classList.add('turning');
+  $('sheets').classList.toggle('single', single);
+  for (const part of [leaf, cast]) { part.classList.add('on'); part.style.width = w + 'px'; }
+  leaf.style.left = spine - w + 'px';
+  leaf.style.opacity = '';
+  cast.style.left = spine + 'px';
+  upper.style.zIndex = 3;
+  lower.style.zIndex = 1;
+  lower.style.clipPath = '';
+
+  const seconds = single ? 0.48 : 0.62;
+  flip = { w, h: height, spine, upper, seconds, startedAt: performance.now() };
+  const run = flip;
+  const draw = () => {
+    if (flip !== run) return;
+    const t = Math.min(1, (performance.now() - run.startedAt) / (seconds * 1000));
+    const eased = t ** 0.85, s = eased * eased * (3 - 2 * eased);
+    drawFlip(step > 0 ? s : 1 - s);
+    if (t < 1) return requestAnimationFrame(draw);
+    if (step < 0 || single || backPage !== null) return endFlip();
+    // The next chapter's left page was not on the leaf: let it appear on the blank paper
+    showCopy(flat, null);
+    leaf.animate({ opacity: [1, 0] }, { duration: 200, easing: 'ease-out', fill: 'forwards' }).finished.then((fade) => {
+      fade.cancel();
+      if (flip === run) endFlip();
+    });
+  };
+  draw();
+}
+
+function drawFlip(s) {
+  const { w, h, spine, upper } = flip;
+  const { leaf, sheet, cast, castShade, leafShade, edge } = copies;
+  const fold = foldAt(s, w, h), { n, m } = fold, page = [[0, 0], [w, 0], [w, h], [0, h]];
+  const along = (x, y, dx, dy) => `translate(${x}px, ${y}px) rotate(${Math.atan2(dy, dx)}rad) translateY(-50%)`;
+  upper.style.clipPath = toClipPath(cutAtFold([[-spine, 0], [w, 0], [w, h], [-spine, h]], fold, 1), spine);
+  leaf.style.transform = leafMatrix(fold);
+  sheet.style.clipPath = toClipPath(cutAtFold(page, fold, -1).map(([x, y]) => [-x, y]), w);
+  leafShade.style.transform = along(w - m[0], m[1], n[0], -n[1]);
+  leafShade.style.opacity = Math.min(1, (1 - s) * 4);  // flat again by the time it has landed
+  castShade.style.transform = along(m[0], m[1], -n[0], -n[1]);
+  const lifted = Math.sin(Math.PI * Math.min(1, s * 1.02));
+  cast.style.opacity = lifted ** 0.6;
+  edge.style.opacity = lifted ** 0.6;
+  const firstLifted = Math.abs(n[1]) < 1e-6 ? 0 : Math.max(0, Math.min(h, m[1] - (w - m[0]) * n[0] / n[1]));
+  edge.style.clipPath = `inset(${firstLifted}px 0 0 0)`;
+}
+
+function endFlip() {
+  if (!flip) return;
+  flip = null;
+  $('sheets').classList.remove('turning', 'single');
+  for (const element of [copies.flat.iframe, copies.back.iframe, copies.leaf, copies.cast]) element.classList.remove('on');
+  for (const element of [frame, copies.flat.iframe]) Object.assign(element.style, { clipPath: '', zIndex: '' });
+}
+
+// While the page comes back, part of it is cut away and does not receive clicks itself
+$('stage').addEventListener('click', (e) => {
+  if (!flip || (e.target !== $('stage') && e.target !== $('sheets'))) return;
+  const x = e.clientX - frame.getBoundingClientRect().left;
+  if (x < chapter.width * 0.3) turn(-1);
+  else if (x > chapter.width * 0.7) turn(1);
+});
 
 // --- Turning pages ----------------------------------------------------------
 let turning = false;
+let lastTurn = 0;
 async function turn(step) {
   if (turning || !chapter) return;
   turning = true;
+  const from = { index: chapter.index, page: chapter.page };
+  const hurried = performance.now() - lastTurn < 220;  // leafing through, or a key held down: no show
   try {
+    if (look.sound) pageSound.wake();
+    endFlip();
+    const flips = copiesReady() && !hurried;
     const page = chapter.page + step;
     const next = page < 0 ? { index: chapter.index - 1, target: { last: true } }
       : page >= chapter.pages ? { index: chapter.index + 1, target: { page: 0 } } : null;
     if (!next) showPage(page);
     else if (next.index < 1 || next.index > book.spine.length) return;
-    else if (!(await tryChapter(next.index, next.target))) return;
+    else {
+      if (flips) coverPage();
+      if (!(await tryChapter(next.index, next.target))) return endFlip();
+    }
+    lastTurn = performance.now();
+    if (flips) startFlip(step, from);
+    if (look.sound && !hurried) pageSound.play(chapter.columns === 2 ? 0.6 : 0.48);
     place = placeOnPage();
     showProgress();
     clearTimeout(dwellTimer);
@@ -626,7 +815,14 @@ function renderToc() {
 }
 
 $('settingsPanel').addEventListener('click', (e) => {
-  const { size, font, paper } = e.target.dataset;
+  const { size, font, paper, toggle } = e.target.dataset;
+  if (toggle) {
+    look[toggle] = !look[toggle];
+    applyLook();
+    if (toggle === 'sound' && look.sound) pageSound.play(0.55);
+    if (toggle === 'flip') prepareCopies();
+    return;
+  }
   if (size) look.size = Math.max(13, Math.min(34, look.size + Number(size) * 1.5));
   else if (font) look.font = font;
   else if (paper) look.paper = paper;
