@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import unquote
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 CHUNK_SIZE = 1024
 OFFSET_COUNT = 12  # i = -1..10 -> exact match with KOReaderDocumentId.cpp
@@ -178,6 +178,20 @@ def _resolve_zip_path(base_dir: str, href: str) -> str:
     return posixpath.normpath(posixpath.join(base_dir, href_clean)).lstrip("/")
 
 
+def _find_cover(manifest: dict[str, tuple[str, str, str]], cover_id: str | None) -> tuple[str, str]:
+    """(path, media type) of the cover image, from the manifest {id: (path, media type, properties)}."""
+    images = {item_id: item for item_id, item in manifest.items() if item[1].startswith("image/")}
+    for href, media_type, properties in images.values():
+        if "cover-image" in properties.split():
+            return href, media_type
+    if cover_id in images:
+        return images[cover_id][:2]
+    for item_id, (href, media_type, _) in images.items():
+        if "cover" in item_id.lower() or "cover" in href.lower():
+            return href, media_type
+    return "", ""
+
+
 def parse_epub(epub_path: Path, kepub_path: Path | None = None, fallback_title: str = "") -> EpubMetadata:
     title = fallback_title or epub_path.stem
     authors_list: list[str] = []
@@ -219,22 +233,8 @@ def parse_epub(epub_path: Path, kepub_path: Path | None = None, fallback_title: 
                     if item_id and href:
                         manifest[item_id] = (_resolve_zip_path(opf_dir, href), mt, props)
 
-            # Find cover image
-            cover_href: str | None = None
-            for item_id, (full_href, mt, props) in manifest.items():
-                if "cover-image" in props.split() and mt.startswith("image/"):
-                    cover_href = full_href
-                    break
-            if not cover_href and cover_id and cover_id in manifest:
-                cand_href, cand_mt, _ = manifest[cover_id]
-                if cand_mt.startswith("image/"):
-                    cover_href = cand_href
-            if not cover_href:
-                for item_id, (full_href, mt, _) in manifest.items():
-                    if mt.startswith("image/") and ("cover" in item_id.lower() or "cover" in full_href.lower()):
-                        cover_href = full_href
-                        break
-            if cover_href and cover_href in names:
+            cover_href, _ = _find_cover(manifest, cover_id)
+            if cover_href in names:
                 try:
                     raw = zf.read(cover_href)
                     img = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -753,6 +753,93 @@ def translate_kosync_to_kobo(
     return s_idx, chap_prog, href, loc_val, "KoboSpan"
 
 
+# --- Replacing a cover ---
+COVER_SIZE = (1200, 1800)
+MAX_COVER_PIXELS = 60_000_000
+
+
+def make_cover(data: bytes) -> bytes:
+    """Any picture as a book cover: upright, book-shaped, JPEG. Raises ValueError for anything else."""
+    try:
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as img:
+            if img.width * img.height > MAX_COVER_PIXELS:
+                raise ValueError("Görsel çok büyük.")
+            img.draft("RGB", (2 * COVER_SIZE[0], 2 * COVER_SIZE[1]))  # a phone photo need not be decoded in full
+            img = ImageOps.exif_transpose(img)
+            if img.has_transparency_data:
+                img = Image.alpha_composite(Image.new("RGBA", img.size, "white"), img.convert("RGBA"))
+            img = img.convert("RGB")
+    except (OSError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise ValueError("Bu dosya görsel olarak açılamadı. JPEG, PNG veya WebP seç.") from exc
+    # Square, wide or very tall pictures are cut to 2:3 around the middle, so every device shows the same cover
+    if not 0.55 <= img.width / img.height <= 0.8:
+        img = ImageOps.fit(img, (min(img.width, round(img.height * 2 / 3)), min(img.height, round(img.width * 3 / 2))))
+    img.thumbnail(COVER_SIZE)
+    out = io.BytesIO()
+    img.save(out, format="JPEG", quality=88)
+    return out.getvalue()
+
+
+def write_epub_with_cover(source: Path, target: Path, cover: bytes) -> None:
+    """
+    Copy an EPUB with another cover image, for devices that take the cover from the file. Text, file names and
+    reading order stay as they are, so reading positions mean the same in both copies.
+    """
+    with zipfile.ZipFile(source, "r") as book:
+        opf_path = _find_opf_path(book)
+        if not opf_path:
+            raise ValueError("EPUB'un içindekiler dosyası bulunamadı.")
+        opf_raw, opf_dir = book.read(opf_path), posixpath.dirname(opf_path)
+        manifest, cover_id = {}, None
+        for el in ET.fromstring(opf_raw).iter():
+            tag, attrib = _local_tag(el.tag), el.attrib
+            if tag == "item" and attrib.get("id") and attrib.get("href"):
+                manifest[attrib["id"]] = (
+                    _resolve_zip_path(opf_dir, attrib["href"]), attrib.get("media-type", ""), attrib.get("properties", "")
+                )
+            elif tag == "meta" and attrib.get("name") == "cover":
+                cover_id = attrib.get("content")
+        href, media_type = _find_cover(manifest, cover_id)
+        changed, added = {}, {}
+        if href in book.namelist() and media_type in ("image/jpeg", "image/jpg"):
+            changed[href] = cover
+        elif href in book.namelist() and media_type == "image/png":
+            png = io.BytesIO()
+            Image.open(io.BytesIO(cover)).save(png, format="PNG")
+            changed[href] = png.getvalue()
+        else:
+            changed[opf_path] = _declare_cover(opf_raw)
+            added[posixpath.join(opf_dir, "mimir-cover.jpg")] = cover
+        with zipfile.ZipFile(target, "w") as copy:
+            for info in book.infolist():  # same order: the mimetype must stay first and uncompressed
+                copy.writestr(info.filename if info.is_dir() else _zip_entry(info), changed.get(info.filename) or book.read(info))
+            for name, data in added.items():
+                copy.writestr(name, data)
+
+
+def _zip_entry(info: zipfile.ZipInfo) -> zipfile.ZipInfo:
+    entry = zipfile.ZipInfo(info.filename, info.date_time)
+    entry.compress_type, entry.external_attr = info.compress_type, info.external_attr
+    return entry
+
+
+def _declare_cover(opf_raw: bytes) -> bytes:
+    """Name mimir-cover.jpg as the cover in a package file that has no usable one. Edits the text: a rewrite would rename prefixes."""
+    declared = re.search(rb"""<\?xml[^>]*encoding=["']([\w.-]+)""", opf_raw[:200])
+    encoding = declared.group(1).decode("ascii") if declared else "utf-8"
+    text = opf_raw.decode(encoding)
+    text = re.sub(r"""<(\w+:)?meta\b(?=[^>]*\bname=["']cover["'])[^>]*?(/>|>\s*</(\w+:)?meta\s*>)""", "", text)
+    text = re.sub(r"""(\bproperties=["'][^"']*)\bcover-image\b""", r"\1", text)
+    properties = ' properties="cover-image"' if re.search(r"""<(\w+:)?package\b[^>]*\bversion=["']3""", text) else ""
+    item = f'item id="mimir-cover" href="mimir-cover.jpg" media-type="image/jpeg"{properties}/>'
+    for tag, new in (("manifest", item), ("metadata", 'meta name="cover" content="mimir-cover"/>')):
+        text, count = re.subn(rf"</((?:\w+:)?){tag}\s*>", lambda m: f"<{m[1]}{new}{m[0]}", text, count=1)
+        if not count:
+            raise ValueError("EPUB'a kapak eklenemedi.")
+    ET.fromstring(text.encode(encoding))  # never hand out a package file that does not parse
+    return text.encode(encoding)
+
+
 @functools.lru_cache(maxsize=512)
 def cover_color(cover_path: Path) -> str | None:
     """The colour a cover is remembered by: its most common hue, ignoring white, grey and black areas."""
@@ -775,7 +862,7 @@ def cover_color(cover_path: Path) -> str | None:
 
 
 # --- Web reader: table of contents and browser-ready chapter files ---
-@functools.lru_cache(maxsize=512)  # a book's files never change after upload
+@functools.lru_cache(maxsize=512)  # a KEPUB never changes after upload
 def parse_toc(epub_path: Path) -> list[dict]:
     """Flat table of contents [{label, href, fragment, depth}] from the EPUB3 nav document or the NCX."""
     try:

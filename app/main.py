@@ -4,6 +4,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -32,7 +33,10 @@ from .library import (
     get_book_dict,
     ingest_book,
     list_books,
+    remove_unused_covers,
+    reset_cover,
     safe_slug,
+    set_cover,
     update_progress_from_kosync,
     update_progress_from_web,
 )
@@ -41,6 +45,8 @@ from .reader import router as reader_router
 from .session import SESSION_COOKIE, current_user, require_user, set_session_cookie
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB per e-book file
+MAX_COVER_BYTES = 20 * 1024 * 1024
+_cover_lock = threading.Lock()  # one change at a time, so cleaning up after one never deletes the files of the next
 LOGIN_WINDOW_SECONDS = 300
 LOGIN_MAX_FAILURES = 10
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -325,6 +331,36 @@ def api_book_patch(book_id: int, payload: BookPatch, request: Request):
             (title, authors, utcnow_iso(), book_id),
         )
         return get_book_dict(conn, book_id)
+
+
+@app.put("/api/books/{book_id}/cover")
+def api_book_set_cover(book_id: int, request: Request, file: UploadFile = File(...)):
+    require_user(request)
+    image = file.file.read(MAX_COVER_BYTES + 1)
+    if len(image) > MAX_COVER_BYTES:
+        raise HTTPException(status_code=413, detail="Görsel 20 MB sınırını aşıyor.")
+    return _change_cover(book_id, lambda conn, book: set_cover(conn, book, image))
+
+
+@app.delete("/api/books/{book_id}/cover")
+def api_book_reset_cover(book_id: int, request: Request):
+    require_user(request)
+    return _change_cover(book_id, reset_cover)
+
+
+def _change_cover(book_id: int, change) -> dict:
+    with _cover_lock:
+        with db_conn() as conn:
+            b = conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone()
+            if not b:
+                raise HTTPException(status_code=404, detail="Kitap bulunamadı")
+            try:
+                change(conn, b)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            book = get_book_dict(conn, book_id)
+        remove_unused_covers(book["uuid"], book["cover_id"])
+    return book
 
 
 class ProgressPayload(BaseModel):

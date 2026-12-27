@@ -35,6 +35,7 @@ With `mimir`, you **drag and drop an `.epub` or `.kepub.epub` once**:
 - **X4 / CrossPoint / KOReader** downloads EPUBs over a compact **OPDS** feed and syncs progress via **KOSync**.
 - **Any browser** opens the same book in a built-in reader, on a computer or a phone.
 - Reading positions are translated **bidirectionally at paragraph granularity** (`CrossPoint XPath ↔ KoboSpan`).
+- **Covers can be replaced** from the book's menu. The Kobo is offered the new one on its next Sync, and the EPUB for the X4 carries it inside. The text and the reading position stay as they were, and the original cover can come back.
 
 ---
 

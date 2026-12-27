@@ -142,6 +142,10 @@
   .sheet li { margin-bottom: 4px; }
   .sheet p strong, .sheet li strong { color: var(--ink); }
   .sheet code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; }
+  .cover-edit { display: flex; align-items: flex-start; gap: 18px; }
+  .cover-now { flex: none; width: 92px; overflow: hidden; border-radius: 1px 3px 3px 1px; box-shadow: 0 1px 2px rgba(10,14,12,.3); }
+  .cover-now img { display: block; width: 100%; }
+  .cover-now .typeset { aspect-ratio: 2 / 3; font-size: 9.5px; }
   .pair { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
   .field { margin-bottom: 14px; }
@@ -317,6 +321,15 @@
     <p>Kobo, X4 ve tarayıcıda aynı yere taşınır.</p>
     <div class="slide"><input id="bmRange" type="range" min="0" max="100" step="0.5" aria-label="Kaldığın yer" /><output id="bmRangeVal" for="bmRange"></output><button class="btn solid" id="bmSaveProg">Taşı</button></div>
   </section>
+  <section class="cover-edit">
+    <div id="bmCover" class="cover-now"></div>
+    <div>
+      <h3>Kapak</h3>
+      <p>Kobo yeni kapağı bir sonraki Sync’te alır. X4’te görmek için kitabı oradan silip yeniden indir. Kaldığın yer değişmez.</p>
+      <div class="pair"><button class="btn quiet" id="bmCoverBtn">Kapağı değiştir</button><button class="btn quiet" id="bmCoverReset"></button></div>
+      <input id="bmCoverFile" type="file" accept="image/jpeg,image/png,image/webp,image/gif" hidden />
+    </div>
+  </section>
   <section>
     <div class="field"><label for="bmEditTitle">Başlık</label><input id="bmEditTitle" type="text" /></div>
     <div class="field"><label for="bmEditAuthors">Yazar</label><input id="bmEditAuthors" type="text" /></div>
@@ -484,12 +497,10 @@ $('unmatchedList').onclick = async (e) => {
 const shareOf = (b) => Number(b.percentage) || 0;
 const isOpen = (b) => shareOf(b) > 0 && b.kobo_status !== 'Finished' && shareOf(b) < 0.99;
 
-function bookHtml(b) {
-  const front = b.has_cover
-    ? `<img src="/api/books/${b.id}/cover.jpg" alt="" />`
-    : `<span class="typeset" style="--own:${ownColor(b)}"><b>${esc(b.title)}</b><span>${esc(b.authors)}</span></span>`;
-  return `<a class="book" href="/read/${b.id}" aria-label="${esc(b.title)}: oku"><span class="paper"></span><span class="front">${front}</span></a>`;
-}
+const coverHtml = (b) => b.has_cover
+  ? `<img src="/api/books/${b.id}/cover.jpg?v=${b.cover_id}" alt="" />`
+  : `<span class="typeset" style="--own:${ownColor(b)}"><b>${esc(b.title)}</b><span>${esc(b.authors)}</span></span>`;
+const bookHtml = (b) => `<a class="book" href="/read/${b.id}" aria-label="${esc(b.title)}: oku"><span class="paper"></span><span class="front">${coverHtml(b)}</span></a>`;
 
 const MORE = '<svg viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="3"/></svg>';
 const PLUS = '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>';
@@ -579,6 +590,9 @@ function openBookSheet(id) {
   $('bmEpub').href = `/api/books/${id}/download/epub`;
   $('bmKepub').hidden = !b.has_kepub;
   $('bmEpub').hidden = !b.has_epub;
+  $('bmCover').innerHTML = coverHtml(b);
+  $('bmCoverReset').hidden = !b.cover_id;
+  $('bmCoverReset').textContent = b.has_original_cover ? 'Kendi kapağına dön' : 'Kapağı kaldır';
   $('bmEditTitle').value = b.title;
   $('bmEditAuthors').value = b.authors || '';
   $('bmRange').value = shareOf(b) * 100;
@@ -608,6 +622,18 @@ $('bmSaveMeta').onclick = () => change(() => sendJson(`/api/books/${state.active
 $('bmSaveProg').onclick = () => change(() => sendJson(`/api/books/${state.activeBookId}/progress`, 'PUT', {
   percent: Number($('bmRange').value),
 }), 'Kaldığın yer taşındı');
+$('bmCoverBtn').onclick = () => $('bmCoverFile').click();
+$('bmCoverFile').onchange = async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  const fd = new FormData();
+  fd.append('file', file);
+  e.target.value = '';  // so the same picture can be chosen again
+  $('bmCoverBtn').disabled = $('bmCoverReset').disabled = true;
+  await change(() => api(`/api/books/${state.activeBookId}/cover`, { method: 'PUT', body: fd }), 'Kapak değişti', { keepOpen: true });
+  $('bmCoverBtn').disabled = $('bmCoverReset').disabled = false;
+};
+$('bmCoverReset').onclick = () => change(() => api(`/api/books/${state.activeBookId}/cover`, { method: 'DELETE' }), 'Kapak geri alındı', { keepOpen: true });
 $('bmHashBtn').onclick = () => $('bmHashFile').click();
 $('bmHashFile').onchange = (e) => {
   const file = e.target.files[0];

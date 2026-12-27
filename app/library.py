@@ -13,12 +13,14 @@ from .epub_tools import (
     cover_color,
     filename_md5,
     koreader_partial_md5,
+    make_cover,
     normalize_match_text,
     parse_epub,
     parse_toc,
     run_kepubify,
     translate_kobo_to_kosync,
     translate_kosync_to_kobo,
+    write_epub_with_cover,
 )
 
 
@@ -163,6 +165,53 @@ def ingest_book(
             conn.execute("DELETE FROM unmatched_kosync WHERE document = ?", (u["document"],))
 
     return get_book_dict(conn, book_id)
+
+
+def set_cover(conn: sqlite3.Connection, book: sqlite3.Row, image: bytes) -> None:
+    """
+    Give a book another cover. The uploaded files stay untouched: the new cover, and a copy of the EPUB that contains
+    it, get names of their own. Raises ValueError when the picture or the book cannot be used.
+    """
+    cover = make_cover(image)
+    cover_id = str(uuid.uuid4())
+    book_dir = BOOKS_DIR / book["uuid"]
+    cover_path, epub_path = book_dir / f"cover-{cover_id}.jpg", book_dir / f"book-{cover_id}.epub"
+    try:
+        write_epub_with_cover(book_dir / "book.epub", epub_path, cover)
+        cover_path.write_bytes(cover)
+    except Exception:
+        epub_path.unlink(missing_ok=True)
+        cover_path.unlink(missing_ok=True)
+        raise
+    # KOSync knows a book by its file: the copy has a hash of its own, and copies already on a device keep theirs
+    add_book_hash(conn, book["id"], koreader_partial_md5(epub_path), "cover_epub_md5", book["original_filename"])
+    _use_cover(conn, book["id"], cover_id, cover_path, epub_path)
+
+
+def reset_cover(conn: sqlite3.Connection, book: sqlite3.Row) -> None:
+    """Back to the cover the book came with, or to none."""
+    _use_cover(conn, book["id"], "", original_cover(book["uuid"]), BOOKS_DIR / book["uuid"] / "book.epub")
+
+
+def original_cover(book_uuid: str) -> Path | None:
+    path = BOOKS_DIR / book_uuid / "cover.jpg"
+    return path if path.exists() else None
+
+
+def _use_cover(conn: sqlite3.Connection, book_id: int, cover_id: str, cover_path: Path | None, epub_path: Path) -> None:
+    # updated_at makes the Kobo fetch the book's details, and with them the new cover, on its next sync
+    conn.execute(
+        "UPDATE books SET cover_id = ?, cover_path = ?, epub_path = ?, epub_size = ?, updated_at = ? WHERE id = ?",
+        (cover_id, str(cover_path) if cover_path else None, str(epub_path), epub_path.stat().st_size, utcnow_iso(), book_id),
+    )
+
+
+def remove_unused_covers(book_uuid: str, cover_id: str) -> None:
+    """Delete the files of earlier replaced covers. Call it after the change has been committed."""
+    book_dir = BOOKS_DIR / book_uuid
+    for path in [*book_dir.glob("cover-*.jpg"), *book_dir.glob("book-*.epub")]:
+        if not cover_id or cover_id not in path.name:
+            path.unlink(missing_ok=True)
 
 
 def find_book_for_kosync(
@@ -540,6 +589,7 @@ def get_book_dict(conn: sqlite3.Connection, book_id: int) -> dict:
     ).fetchall()
     d["hashes"] = [dict(h) for h in hashes]
     d["has_cover"] = bool(d.get("cover_path") and Path(d["cover_path"]).exists())
+    d["has_original_cover"] = original_cover(d["uuid"]) is not None
     d["has_epub"] = bool(d.get("epub_path") and Path(d["epub_path"]).exists())
     d["has_kepub"] = bool(d.get("kepub_path") and Path(d["kepub_path"]).exists())
     d["percent_display"] = round(float(d.get("percentage") or 0.0) * 100.0, 1)

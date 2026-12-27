@@ -46,13 +46,19 @@ def make_kepub() -> bytes:
     return out.getvalue()
 
 
+def sign_in(web: TestClient) -> None:
+    account = {"username": "reader", "password": "secret"}
+    if web.post("/api/auth/setup", json=account).status_code != 200:  # another test class has made the account
+        web.post("/api/auth/login", json=account)
+
+
 class ReadingPositions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.web = TestClient(app)
         cls.web.__enter__()
         cls.addClassCleanup(cls.web.__exit__, None, None, None)
-        cls.web.post("/api/auth/setup", json={"username": "reader", "password": "secret"})
+        sign_in(cls.web)
         cls.kobo_url = cls.web.get("/api/setup-info").json()["kobo_api_endpoint"].replace("http://testserver", "")
 
     def setUp(self):

@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image
 
 from .db import db_conn, get_user_by_kobo_token, utcnow_iso
-from .library import update_progress_from_kobo
+from .library import original_cover, update_progress_from_kobo
 
 logger = logging.getLogger("uvicorn.error")
 router = APIRouter()
@@ -115,7 +115,7 @@ def _kobo_metadata(book: dict, base_url: str, token: str) -> dict:
         "Categories": ["00000000-0000-0000-0000-000000000001"],
         "Contributors": authors or None,
         "ContributorRoles": [{"Name": a} for a in authors],
-        "CoverImageId": book["uuid"],
+        "CoverImageId": book.get("cover_id") or book["uuid"],  # a Kobo keeps covers by this name: new cover, new name
         "CrossRevisionId": book["uuid"],
         "CurrentDisplayPrice": {"CurrencyCode": "USD", "TotalAmount": 0},
         "CurrentLoveDisplayPrice": {"TotalAmount": 0},
@@ -420,11 +420,11 @@ def kobo_download(token: str, book_id: int, fmt: str):
         )
 
 
-@router.get("/kobo/{token}/{book_uuid}/{width}/{height}/{is_greyscale}/image.jpg")
-@router.get("/kobo/{token}/{book_uuid}/{width}/{height}/{quality}/{is_greyscale}/image.jpg")
+@router.get("/kobo/{token}/{image_id}/{width}/{height}/{is_greyscale}/image.jpg")
+@router.get("/kobo/{token}/{image_id}/{width}/{height}/{quality}/{is_greyscale}/image.jpg")
 def kobo_cover(
     token: str,
-    book_uuid: str,
+    image_id: str,
     width: int,
     height: int,
     is_greyscale: str,
@@ -432,10 +432,14 @@ def kobo_cover(
 ):
     _require_token(token)
     with db_conn() as conn:
-        b = conn.execute("SELECT cover_path FROM books WHERE uuid = ?", (book_uuid,)).fetchone()
-        if not b or not b["cover_path"] or not Path(b["cover_path"]).exists():
+        b = conn.execute(
+            "SELECT uuid, cover_id, cover_path FROM books WHERE uuid = ? OR cover_id = ?", (image_id, image_id)
+        ).fetchone()
+        # The book's own name always means its own cover, or a Kobo would remember the wrong one under it
+        path = b and (original_cover(b["uuid"]) if image_id == b["uuid"] else Path(b["cover_path"] or ""))
+        if not path or not path.is_file():
             raise HTTPException(status_code=404, detail="Cover not found")
-        img = Image.open(b["cover_path"]).convert("L" if is_greyscale.lower() == "true" else "RGB")
+        img = Image.open(path).convert("L" if is_greyscale.lower() == "true" else "RGB")
         w = max(60, min(width, 1200))
         h = max(80, min(height, 1600))
         img.thumbnail((w, h))

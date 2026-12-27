@@ -117,6 +117,7 @@ def init_db() -> None:
                 total_chars INTEGER NOT NULL DEFAULT 0,
                 original_filename TEXT NOT NULL DEFAULT '',
                 archived INTEGER NOT NULL DEFAULT 0,
+                cover_id TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             );
@@ -183,6 +184,13 @@ def init_db() -> None:
             """
         )
         _migrate_reading_states(conn)
+        _migrate_books(conn)
+
+
+def _migrate_books(conn: sqlite3.Connection) -> None:
+    """Add the name of a book's replaced cover; empty while it has its own."""
+    if "cover_id" not in {r["name"] for r in conn.execute("PRAGMA table_info(books)").fetchall()}:
+        conn.execute("ALTER TABLE books ADD COLUMN cover_id TEXT NOT NULL DEFAULT ''")
 
 
 def _migrate_reading_states(conn: sqlite3.Connection) -> None:
